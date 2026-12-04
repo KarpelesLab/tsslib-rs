@@ -134,12 +134,17 @@ impl PrivateKey {
             bn::divrem(&t, n).0
         };
         let lc = l(&n2.pow_secret(c, &self.lambda));
-        let lg = l(&n2.pow_secret(&self.pk.gamma(), &self.lambda));
+        // μ = L(Γ^λ mod N²)⁻¹ mod N. With Γ = N+1, Γ^λ ≡ 1 + λ·N (mod N²),
+        // so L(Γ^λ) = λ mod N, a secret. Invert it in constant time as
+        // λ^(φ(N)-1) mod N (Euler) rather than with a variable-time extended
+        // Euclid; `pow_secret` reduces λ mod N first. Euler only yields the
+        // inverse for a unit, so check μ·λ ≡ 1 (a non-unit λ is a broken key).
         let modn = Modulus::new(n);
-        let inv = modn
-            .inv(&lg)
-            .ok_or_else(|| Error::Validation("paillier: Lg not invertible".into()))?;
-        Ok(modn.mul(&lc, &inv))
+        let mu = modn.pow_secret(&self.lambda, &bn::sub(&self.phi, &bn::one()));
+        if !bn::is_one(&modn.mul(&mu, &self.lambda)) {
+            return Err(Error::Validation("paillier: Lg not invertible".into()));
+        }
+        Ok(modn.mul(&lc, &mu))
     }
 
     /// The GG18 key-correctness proof binding the key to `(k, ecdsa_pub)`.
@@ -274,6 +279,33 @@ mod tests {
             bn::to_be(&sk.decrypt(&mult_c).unwrap()),
             bn::to_be(&dec(&ps["homo_mult"]["m"]))
         );
+    }
+
+    /// Audit finding GG-1: `decrypt` derives μ = λ^(φ-1) mod N in constant
+    /// time. It must equal the extended-Euclid inverse of L(Γ^λ mod N²) it
+    /// replaced, and a key whose φ does not invert λ must be rejected rather
+    /// than decrypt to garbage.
+    #[test]
+    fn decrypt_mu_matches_euclid_inverse() {
+        let f = fixtures();
+        let ps = &f["paillier_small"];
+        let sk = PrivateKey::from_primes(dec(&ps["p"]), dec(&ps["q"]));
+        let n = &sk.pk.n;
+        let modn = Modulus::new(n);
+        let n2 = Modulus::new(&sk.pk.nsquare());
+        let lg = bn::divrem(
+            &bn::sub(&n2.pow_secret(&sk.pk.gamma(), &sk.lambda), &bn::one()),
+            n,
+        )
+        .0;
+        let mu_euclid = modn.inv(&lg).unwrap();
+        let mu_euler = modn.pow_secret(&sk.lambda, &bn::sub(&sk.phi, &bn::one()));
+        assert_eq!(bn::to_be(&mu_euler), bn::to_be(&mu_euclid));
+
+        let c = dec(&ps["enc"][0]["C"]);
+        let mut bad = sk.clone();
+        bad.phi = bn::add(&bad.phi, &bn::one());
+        assert!(bad.decrypt(&c).is_err());
     }
 
     #[test]
