@@ -4,6 +4,7 @@ use super::{Ciphersuite, Scalar};
 use crate::prelude::*;
 use purecrypto::ec::edwards25519::hazmat::EdwardsPoint;
 use purecrypto::hash::sha512;
+use purecrypto::zeroize::Zeroizing;
 
 /// The FROST(Ed25519, SHA-512) ciphersuite domain separator (RFC 9591 §6.1.4).
 /// Mixed into H1/H3/H4/H5 but deliberately NOT into H2 — H2 is the plain
@@ -94,8 +95,10 @@ fn hash_to_scalar(parts: &[&[u8]]) -> Scalar {
     Scalar::from_bytes_mod_order(&sha512(&concat(parts)))
 }
 
-fn concat(parts: &[&[u8]]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+/// Concatenates `parts`. The result is wiped on drop: H3 inputs carry the
+/// secret share's encoding (hedged nonce derivation).
+fn concat(parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(parts.iter().map(|p| p.len()).sum()));
     for p in parts {
         buf.extend_from_slice(p);
     }

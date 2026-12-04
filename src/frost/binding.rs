@@ -4,6 +4,7 @@
 use super::{Ciphersuite, Scalar, encode_scalar, scalar_from_be_mod_l};
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
+use purecrypto::zeroize::Zeroizing;
 
 /// One signer's pair of nonce commitments `(D_i, E_i)` (RFC 9591 §5.1):
 /// `D_i = d_i·G` (hiding) and `E_i = e_i·G` (binding).
@@ -179,9 +180,10 @@ pub fn nonce_generate_labeled<C: Ciphersuite>(
     secret: &Scalar,
     label: &[u8],
 ) -> Scalar {
-    let mut input = Vec::with_capacity(64 + label.len());
+    // The buffer holds the secret share's encoding: wipe it on drop.
+    let mut input = Zeroizing::new(Vec::with_capacity(64 + label.len()));
     input.extend_from_slice(random_bytes);
-    input.extend_from_slice(&encode_scalar(secret));
+    input.extend_from_slice(&*Zeroizing::new(encode_scalar(secret)));
     input.extend_from_slice(label);
     C::h3(&input)
 }
@@ -192,9 +194,10 @@ pub fn nonce_generate_labeled<C: Ciphersuite>(
 /// *both* the 32 random bytes and the secret collide — far weaker than "the RNG
 /// never repeats." `random_bytes` must come from a cryptographic RNG.
 pub fn nonce_generate<C: Ciphersuite>(random_bytes: &[u8; 32], secret: &Scalar) -> Scalar {
-    let mut input = Vec::with_capacity(64);
+    // The buffer holds the secret share's encoding: wipe it on drop.
+    let mut input = Zeroizing::new(Vec::with_capacity(64));
     input.extend_from_slice(random_bytes);
-    input.extend_from_slice(&encode_scalar(secret));
+    input.extend_from_slice(&*Zeroizing::new(encode_scalar(secret)));
     C::h3(&input)
 }
 
