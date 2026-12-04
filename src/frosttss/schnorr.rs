@@ -7,11 +7,16 @@
 
 use super::Error;
 use super::point::{point_from_affine_be, point_to_affine_be};
-use crate::frost::{Ciphersuite, Ed25519, Scalar, random_scalar};
+use crate::frost::{Ciphersuite, Ed25519, Scalar};
 use crate::prelude::*;
 use crate::tss::hashing::sha512_256i_tagged;
 use purecrypto::ec::edwards25519::hazmat::EdwardsPoint;
+use purecrypto::hash::sha512;
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
+
+/// Domain separator for the hedged prover nonce.
+const NONCE_DOMAIN: &[u8] = b"tsslib/frosttss/schnorr-pok/nonce/v1";
 
 /// A Schnorr proof of knowledge of `x` such that `X = x·G`.
 pub struct ZkProof {
@@ -23,8 +28,13 @@ pub struct ZkProof {
 
 impl ZkProof {
     /// Proves knowledge of `x` (with `x_pub = x·G`), bound to `session`.
+    ///
+    /// The commitment nonce is hedged: `a = H(domain || rand || x || session ||
+    /// X)`, so a repeated or weak RNG output cannot reuse `a` across different
+    /// secrets or sessions (a reused `a` with two challenges reveals `x`). The
+    /// proof format and verification are unchanged.
     pub fn prove(session: &[u8], x: &Scalar, x_pub: &EdwardsPoint, rng: &mut impl RngCore) -> Self {
-        let a = random_scalar(rng);
+        let a = hedged_nonce(session, x, x_pub, rng);
         let alpha = Ed25519::mul_base(&a);
         let c = challenge(session, x_pub, &alpha);
         let t = c.mul(x).add(&a);
@@ -53,6 +63,28 @@ impl ZkProof {
             .ok_or_else(|| Error::Validation("Schnorr T not canonical (>= L)".into()))?;
         Ok(ZkProof { alpha, t })
     }
+}
+
+/// `a = SHA-512(domain || rand(64) || x || len(session) || session || X) mod L`.
+fn hedged_nonce(
+    session: &[u8],
+    x: &Scalar,
+    x_pub: &EdwardsPoint,
+    rng: &mut impl RngCore,
+) -> Scalar {
+    let mut rand = Zeroizing::new([0u8; 64]);
+    rng.fill_bytes(&mut rand[..]);
+    let mut buf = Zeroizing::new(Vec::with_capacity(
+        NONCE_DOMAIN.len() + 64 + 32 + 8 + session.len() + 32,
+    ));
+    buf.extend_from_slice(NONCE_DOMAIN);
+    buf.extend_from_slice(&rand[..]);
+    buf.extend_from_slice(&*Zeroizing::new(x.to_bytes()));
+    buf.extend_from_slice(&(session.len() as u64).to_be_bytes());
+    buf.extend_from_slice(session);
+    buf.extend_from_slice(&Ed25519::encode_point(x_pub));
+    let digest = Zeroizing::new(sha512(&buf));
+    Scalar::from_bytes_mod_order(&digest)
 }
 
 /// `c = SHA512_256i_TAGGED(session, X.x, X.y, G.x, G.y, α.x, α.y) mod L`.
@@ -107,7 +139,28 @@ fn be_to_scalar_canonical(be: &[u8]) -> Option<Scalar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frost::random_scalar;
     use crate::rng::SystemRng;
+
+    /// An RNG that always returns the same bytes (a stuck/repeating RNG).
+    struct StuckRng;
+    impl RngCore for StuckRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0x42);
+        }
+    }
+
+    #[test]
+    fn stuck_rng_does_not_reuse_nonce_across_secrets_or_sessions() {
+        let (x1, x2) = (secret(5), secret(6));
+        let (p1, p2) = (Ed25519::mul_base(&x1), Ed25519::mul_base(&x2));
+        let a = ZkProof::prove(b"s", &x1, &p1, &mut StuckRng);
+        let b = ZkProof::prove(b"s", &x2, &p2, &mut StuckRng);
+        let c = ZkProof::prove(b"t", &x1, &p1, &mut StuckRng);
+        assert!(a.verify(b"s", &p1) && b.verify(b"s", &p2) && c.verify(b"t", &p1));
+        assert!(!Ed25519::eq(&a.alpha, &b.alpha));
+        assert!(!Ed25519::eq(&a.alpha, &c.alpha));
+    }
 
     fn secret(n: u8) -> Scalar {
         let mut b = [0u8; 32];
