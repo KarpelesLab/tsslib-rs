@@ -11,6 +11,7 @@ use crate::prelude::*;
 use purecrypto::ec::secp256k1::schnorr::tagged_hash;
 pub use purecrypto::ec::secp256k1::{AffinePoint, ProjectivePoint as Point, Scalar};
 use purecrypto::hash::sha256;
+use purecrypto::zeroize::{Zeroize, Zeroizing};
 
 /// A ciphersuite context: the RFC 9591 `contextString` every hash is
 /// domain-separated with.
@@ -38,7 +39,10 @@ impl Suite {
         let mut dst = Vec::with_capacity(self.ctx.len() + tag.len());
         dst.extend_from_slice(self.ctx);
         dst.extend_from_slice(tag);
-        scalar_from_be_reduce(&expand_message_xmd_sha256::<48>(msg, &dst))
+        // `msg` may hold a secret share (nonce derivation), so the uniform
+        // bytes derived from it are wiped too.
+        let uniform = Zeroizing::new(expand_message_xmd_sha256::<48>(msg, &dst));
+        scalar_from_be_reduce(&*uniform)
     }
 
     /// H1: the per-signer binding factor.
@@ -65,7 +69,8 @@ impl Suite {
     /// (only the RFC test vectors use the unlabeled form).
     #[cfg(test)]
     pub(crate) fn nonce_generate(&self, random_bytes: &[u8; 32], secret: &Scalar) -> Scalar {
-        self.h3(&concat(&[random_bytes, &secret.to_bytes_be()]))
+        let secret_be = Zeroizing::new(secret.to_bytes_be());
+        self.h3(&Zeroizing::new(concat(&[random_bytes, &*secret_be])))
     }
 
     /// [`nonce_generate`](Self::nonce_generate) with a `label` appended, so the
@@ -77,7 +82,9 @@ impl Suite {
         secret: &Scalar,
         label: &[u8],
     ) -> Scalar {
-        self.h3(&concat(&[random_bytes, &secret.to_bytes_be(), label]))
+        // The share bytes and the buffer holding them are wiped on drop.
+        let secret_be = Zeroizing::new(secret.to_bytes_be());
+        self.h3(&Zeroizing::new(concat(&[random_bytes, &*secret_be, label])))
     }
 
     /// RFC 9591 §4.4 binding factors, one per commitment in input order:
@@ -265,6 +272,9 @@ pub(crate) fn tap_tweak(internal_x: &[u8; 32], merkle_root: Option<&[u8; 32]>) -
 // --- helpers ---
 
 /// RFC 9380 §5.3.1 `expand_message_xmd` with SHA-256 (`b = 32`, `s = 64`).
+///
+/// `msg` may be secret (nonce derivation from a share), so the buffer copying
+/// it and the intermediate digests are wiped before returning.
 fn expand_message_xmd_sha256<const L: usize>(msg: &[u8], dst: &[u8]) -> [u8; L] {
     const B: usize = 32;
     let ell = L.div_ceil(B);
@@ -274,9 +284,15 @@ fn expand_message_xmd_sha256<const L: usize>(msg: &[u8], dst: &[u8]) -> [u8; L] 
     dst_prime.push(dst.len() as u8);
 
     let l_be = (L as u16).to_be_bytes();
-    let b0 = sha256(&concat(&[&[0u8; 64], msg, &l_be, &[0], &dst_prime]));
+    let b0 = Zeroizing::new(sha256(&Zeroizing::new(concat(&[
+        &[0u8; 64],
+        msg,
+        &l_be,
+        &[0],
+        &dst_prime,
+    ]))));
     let mut out = [0u8; L];
-    let mut prev = sha256(&concat(&[&b0, &[1], &dst_prime]));
+    let mut prev = Zeroizing::new(sha256(&Zeroizing::new(concat(&[&*b0, &[1], &dst_prime]))));
     for i in 1..=ell {
         let off = (i - 1) * B;
         let n = B.min(L - off);
@@ -286,7 +302,8 @@ fn expand_message_xmd_sha256<const L: usize>(msg: &[u8], dst: &[u8]) -> [u8; L] 
             for (j, v) in x.iter_mut().enumerate() {
                 *v = b0[j] ^ prev[j];
             }
-            prev = sha256(&concat(&[&x, &[(i + 1) as u8], &dst_prime]));
+            *prev = sha256(&Zeroizing::new(concat(&[&x, &[(i + 1) as u8], &dst_prime])));
+            x.zeroize();
         }
     }
     out
