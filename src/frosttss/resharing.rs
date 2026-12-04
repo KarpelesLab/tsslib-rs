@@ -238,12 +238,14 @@ impl Shared {
     fn round1_old(self: &Arc<Self>, input: Key) -> Result<(), Error> {
         let mut rng = SystemRng;
         let me = self.params.party_id().clone();
+        input.validate_basic()?;
         let subset = input.subset_for_parties(self.params.old_parties())?;
         if self.params.old_threshold() + 1 > subset.ks.len() {
             return Err(Error::Validation(
                 "t+1 not satisfied by old key count".into(),
             ));
         }
+        subset.check_committee_reconstructs()?;
 
         // wi = xi · λ_i over the old committee.
         let old_ks: Vec<Vec<u8>> = subset.ks.iter().map(|k| k.as_be_bytes().to_vec()).collect();

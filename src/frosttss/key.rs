@@ -2,6 +2,7 @@
 
 use super::Error;
 use super::point::{EcPointJson, point_from_json, point_to_json};
+use crate::frost::binding::lagrange_coefficient;
 use crate::frost::{Ciphersuite, Ed25519, Scalar};
 use crate::prelude::*;
 use crate::tss::PartyId;
@@ -43,9 +44,13 @@ pub struct Key {
 
 impl Key {
     /// Validates internal consistency:
-    /// non-empty `ks` equal in length to `big_xj`, a non-identity group public
-    /// key, and the local share/commitment binding `xi·G == big_xj[i]` for the
-    /// slot where `ks[i] == share_id`.
+    /// non-empty `ks` equal in length to `big_xj`, no duplicate identifier in
+    /// `ks`, non-identity group public key and verification shares, and the
+    /// local share/commitment binding `xi·G == big_xj[i]` for the slot where
+    /// `ks[i] == share_id`.
+    ///
+    /// Signing, resharing (old side) and key-image ceremonies call this before
+    /// using the key.
     pub fn validate_basic(&self) -> Result<(), Error> {
         if self.ks.is_empty() {
             return Err(Error::Validation("Ks is empty".into()));
@@ -60,6 +65,20 @@ impl Key {
         if Ed25519::is_identity(&self.group_public_key) {
             return Err(Error::Validation(
                 "GroupPublicKey is the curve identity".into(),
+            ));
+        }
+        for (i, k) in self.ks.iter().enumerate() {
+            let ki = strip_leading_zeros(k.as_be_bytes());
+            if self.ks[..i]
+                .iter()
+                .any(|o| strip_leading_zeros(o.as_be_bytes()) == ki)
+            {
+                return Err(Error::Validation("duplicate identifier in Ks".into()));
+            }
+        }
+        if self.big_xj.iter().any(Ed25519::is_identity) {
+            return Err(Error::Validation(
+                "a BigXj verification share is the curve identity".into(),
             ));
         }
         // Local share / commitment binding.
@@ -96,8 +115,13 @@ impl Key {
                         "subset_for_parties: party {id} not found in keygen save data"
                     ))
                 })?;
+            let point = self.big_xj.get(saved).ok_or_else(|| {
+                Error::Validation(format!(
+                    "subset_for_parties: no BigXj entry for party {id} (Ks/BigXj length mismatch)"
+                ))
+            })?;
             ks.push(self.ks[saved].clone());
-            big_xj.push(self.big_xj[saved]);
+            big_xj.push(*point);
         }
         Ok(Key {
             xi: self.xi.clone(),
@@ -107,6 +131,30 @@ impl Key {
             group_public_key: self.group_public_key,
             chain_code: self.chain_code,
         })
+    }
+
+    /// Checks that this key's committee (`ks`/`big_xj`, typically the output
+    /// of [`Key::subset_for_parties`]) reconstructs the group public key:
+    /// `Σ λ_j·Y_j == group_public_key`. This fails when the committee holds
+    /// at most the key's real threshold parties — i.e. the caller passed a
+    /// threshold lower than the one the key was generated with — which would
+    /// otherwise yield a wrong result (or a late, unattributable failure).
+    pub(crate) fn check_committee_reconstructs(&self) -> Result<(), Error> {
+        let ids: Vec<Vec<u8>> = self.ks.iter().map(|k| k.as_be_bytes().to_vec()).collect();
+        let mut sum = Ed25519::identity();
+        for (id, yj) in ids.iter().zip(self.big_xj.iter()) {
+            let lambda = lagrange_coefficient::<Ed25519>(id, &ids)
+                .ok_or_else(|| Error::Validation("duplicate party identifier".into()))?;
+            sum = Ed25519::add(&sum, &Ed25519::scalar_mul(yj, &lambda));
+        }
+        if !Ed25519::eq(&sum, &self.group_public_key) {
+            return Err(Error::Validation(
+                "committee does not reconstruct the group public key: the threshold \
+                 is lower than the key's (committee too small) or the key is inconsistent"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Serializes the key to its JSON save form.
@@ -256,6 +304,69 @@ mod tests {
         assert!(k.validate_basic().is_err());
     }
 
+    /// A consistent 2-party key (shares of a degree-1 polynomial), for the
+    /// multi-entry validation tests.
+    fn two_party_key() -> Key {
+        let s = |n: u8| {
+            let mut b = [0u8; 32];
+            b[0] = n;
+            Scalar::from_bytes_canonical(&b).unwrap()
+        };
+        // f(x) = 5 + 3x: f(1) = 8, f(2) = 11.
+        let (x1, x2) = (s(8), s(11));
+        Key {
+            xi: x1.clone(),
+            share_id: BigUintDec::from_be_bytes(&[1]),
+            ks: vec![
+                BigUintDec::from_be_bytes(&[1]),
+                BigUintDec::from_be_bytes(&[2]),
+            ],
+            big_xj: vec![Ed25519::mul_base(&x1), Ed25519::mul_base(&x2)],
+            group_public_key: Ed25519::mul_base(&s(5)),
+            chain_code: None,
+        }
+    }
+
+    #[test]
+    fn validate_basic_rejects_malformed_keys() {
+        let good = two_party_key();
+        good.validate_basic().unwrap();
+        good.check_committee_reconstructs().unwrap();
+
+        let mut k = good.clone();
+        k.big_xj.pop();
+        assert!(k.validate_basic().is_err(), "Ks/BigXj length mismatch");
+
+        let mut k = good.clone();
+        k.ks[1] = BigUintDec(vec![0, 1]); // same identifier as ks[0], zero-padded
+        assert!(k.validate_basic().is_err(), "duplicate identifier");
+
+        let mut k = good.clone();
+        k.big_xj[1] = Ed25519::identity();
+        assert!(k.validate_basic().is_err(), "identity BigXj");
+
+        // One party alone cannot reconstruct a degree-1 key.
+        let mut k = good.clone();
+        k.ks.truncate(1);
+        k.big_xj.truncate(1);
+        assert!(k.check_committee_reconstructs().is_err());
+    }
+
+    /// Audit finding FE-2: Ks longer than BigXj used to panic.
+    #[test]
+    fn subset_for_parties_does_not_panic_on_short_big_xj() {
+        let mut k = two_party_key();
+        k.big_xj.pop();
+        let ids = PartyId::sort(
+            vec![
+                PartyId::new("1", "P1", vec![1u8]),
+                PartyId::new("2", "P2", vec![2u8]),
+            ],
+            0,
+        );
+        assert!(k.subset_for_parties(&ids).is_err());
+    }
+
     #[cfg(feature = "json")]
     #[test]
     fn json_roundtrip_preserves_key() {
@@ -356,7 +467,6 @@ mod tests {
 #[cfg(all(test, feature = "json"))]
 mod fixture_tests {
     use super::*;
-    use crate::frost::binding::lagrange_coefficient;
 
     /// Loads the fixture FROST(Ed25519) keys, round-trips them, and
     /// confirms the shares reconstruct to the group public key.

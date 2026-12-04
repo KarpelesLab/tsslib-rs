@@ -190,7 +190,11 @@ impl Key {
         let ids: Vec<Vec<u8>> = params.parties().iter().map(|p| p.key.clone()).collect();
         crate::frost::vss::check_indexes(params.threshold(), &ids)
             .map_err(|e| Error::Validation(format!("key-image committee: {e}")))?;
+        self.validate_basic()?;
         let subset = self.subset_for_parties(params.parties())?;
+        // A Key does not record its threshold: an under-sized committee would
+        // pass every DLEQ check and silently yield a value other than x·P.
+        subset.check_committee_reconstructs()?;
 
         let point = hash_to_point(&identifier, &subset.group_public_key, hash)?;
         let me_id = params.party_id().key.clone();
@@ -822,6 +826,28 @@ mod tests {
         let hub = TestHub::new(&committee);
         let params = Parameters::new(committee.clone(), &committee[0], 2, hub.broker(0));
         assert!(keys[0].new_key_image(b"id".to_vec(), params, H).is_err());
+    }
+
+    /// Audit finding FE-1: the key does not record its threshold. A 2-party
+    /// committee of a threshold-2 (3-of-3) key, run with a claimed threshold
+    /// of 1, would pass every DLEQ check and return a value other than `x·P`.
+    /// It must be rejected instead.
+    #[test]
+    fn too_low_claimed_threshold_is_rejected() {
+        let (ids, keys, _) = trusted_dealer(3, 2);
+        let committee: Vec<PartyId> = ids[..2].to_vec();
+        let hub = TestHub::new(&committee);
+        for pos in 0..2 {
+            let params = Parameters::new(committee.clone(), &committee[pos], 1, hub.broker(pos));
+            let err = keys[pos]
+                .new_key_image(b"id".to_vec(), params, H)
+                .err()
+                .expect("under-sized committee rejected");
+            assert!(
+                matches!(&err, Error::Validation(m) if m.contains("reconstruct")),
+                "{err:?}"
+            );
+        }
     }
 }
 

@@ -96,7 +96,9 @@ impl Key {
         let ids: Vec<Vec<u8>> = params.parties().iter().map(|p| p.key.clone()).collect();
         crate::frost::vss::check_indexes(params.threshold(), &ids)
             .map_err(|e| Error::Validation(format!("signing committee: {e}")))?;
+        self.validate_basic()?;
         let subset = self.subset_for_parties(params.parties())?;
+        subset.check_committee_reconstructs()?;
 
         // Resolve the (optional) HD tweak and derived public key.
         let (tweak, derived_pub) = match tweak {
@@ -506,6 +508,29 @@ mod tests {
                 Some(f) => assert_eq!(f, &sig.signature, "all signers agree on the signature"),
             }
         }
+    }
+
+    /// Audit finding FE-1: a committee of `t` parties claiming threshold
+    /// `t - 1` must be rejected up front, not fail at final verification.
+    #[test]
+    fn too_low_threshold_is_rejected_up_front() {
+        let (ids, keys) = trusted_dealer(3, 2);
+        let committee_ids: Vec<PartyId> = ids[..2].to_vec();
+        let hub = TestHub::new(&committee_ids);
+        let params = Parameters::new(committee_ids.clone(), &committee_ids[0], 1, hub.broker(0));
+        assert!(keys[0].new_signing(b"m".to_vec(), params).is_err());
+    }
+
+    /// Audit finding FE-2: an inconsistent key is rejected before signing.
+    #[test]
+    fn inconsistent_key_is_rejected() {
+        let (ids, keys) = trusted_dealer(3, 1);
+        let committee_ids: Vec<PartyId> = ids[..2].to_vec();
+        let hub = TestHub::new(&committee_ids);
+        let mut bad = keys[0].clone();
+        bad.big_xj.pop(); // Ks longer than BigXj
+        let params = Parameters::new(committee_ids.clone(), &committee_ids[0], 1, hub.broker(0));
+        assert!(bad.new_signing(b"m".to_vec(), params).is_err());
     }
 
     #[test]
