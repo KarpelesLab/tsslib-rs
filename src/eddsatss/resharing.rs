@@ -71,10 +71,19 @@ struct Shared {
     input: Key,
     state: Mutex<State>,
     result_tx: Mutex<Option<MpscSender<Result<Key, Error>>>>,
-    /// Test hook: as an old dealer, give the new party with this key a
-    /// different polynomial (same constant term) than everyone else.
+    /// Test hook: as an old dealer, misbehave toward one new party.
     #[cfg(test)]
-    equivocate_to: Option<Vec<u8>>,
+    equivocate_to: Option<CheatHook>,
+}
+
+/// Test hook: the new party (by key) an old dealer misbehaves toward. With
+/// `pad_only` the dealer sends the honest deal but zero-pads every part of its
+/// decommitment; otherwise it deals a different polynomial with the same
+/// constant term.
+#[cfg_attr(not(test), allow(dead_code))]
+struct CheatHook {
+    target: Vec<u8>,
+    pad_only: bool,
 }
 
 struct State {
@@ -143,14 +152,34 @@ impl ResharingParty {
         input: Key,
         target: Vec<u8>,
     ) -> Result<ResharingParty, Error> {
-        Self::start(params, input, Some(target))
+        let hook = CheatHook {
+            target,
+            pad_only: false,
+        };
+        Self::start(params, input, Some(hook))
+    }
+
+    /// Test-only: starts resharing as an old dealer that sends the new party
+    /// whose key is `target` the honest deal, but with a zero-padded (still
+    /// valid) decommitment.
+    #[cfg(test)]
+    fn new_padding(
+        params: ReSharingParameters,
+        input: Key,
+        target: Vec<u8>,
+    ) -> Result<ResharingParty, Error> {
+        let hook = CheatHook {
+            target,
+            pad_only: true,
+        };
+        Self::start(params, input, Some(hook))
     }
 
     /// `equivocate_to` is a test hook and is ignored outside tests.
     fn start(
         params: ReSharingParameters,
         input: Key,
-        equivocate_to: Option<Vec<u8>>,
+        equivocate_to: Option<CheatHook>,
     ) -> Result<ResharingParty, Error> {
         #[cfg(not(test))]
         let _ = equivocate_to;
@@ -275,19 +304,39 @@ impl Shared {
             st.dealer_eph_priv = eph_priv;
             st.dealer_eph_pub = eph_pub;
             #[cfg(test)]
-            if let Some(target) = &self.equivocate_to {
-                // A second polynomial with the same constant term `wi`.
+            if let Some(hook) = &self.equivocate_to {
                 let j = new_ids
                     .iter()
-                    .position(|p| p.key == *target)
+                    .position(|p| p.key == hook.target)
                     .expect("equivocation target in new committee");
-                let (vi2, shares2) = vss::create(new_t, &wi, &new_ks, &mut rng).unwrap();
-                let (vc2, vd2) = super::commit::commit(&flatten_points(&vi2), &mut rng);
-                st.alt = Some(AltDeal {
-                    new_index: j,
-                    vc: vc2,
-                    vd: vd2,
-                    share: shares2[j].value.clone(),
+                st.alt = Some(if hook.pad_only {
+                    // Same polynomial and commitment; every decommitment part
+                    // gains a leading zero byte, which still opens `vc`.
+                    let padded = st
+                        .vd
+                        .iter()
+                        .map(|p| {
+                            let mut q = vec![0u8];
+                            q.extend_from_slice(p);
+                            q
+                        })
+                        .collect();
+                    AltDeal {
+                        new_index: j,
+                        vc: st.vc.clone(),
+                        vd: padded,
+                        share: shares[j].value.clone(),
+                    }
+                } else {
+                    // A second polynomial with the same constant term `wi`.
+                    let (vi2, shares2) = vss::create(new_t, &wi, &new_ks, &mut rng).unwrap();
+                    let (vc2, vd2) = super::commit::commit(&flatten_points(&vi2), &mut rng);
+                    AltDeal {
+                        new_index: j,
+                        vc: vc2,
+                        vd: vd2,
+                        share: shares2[j].value.clone(),
+                    }
                 });
             }
         }
@@ -1087,6 +1136,15 @@ mod tests {
     /// polynomial (with the correct constant term) than the others. Returns
     /// `(old results, new results)`.
     fn reshare_2of3(equivocate_to: Option<u8>) -> (Vec<Outcome>, Vec<Outcome>) {
+        reshare_2of3_with(equivocate_to, false)
+    }
+
+    /// As [`reshare_2of3`]; with `pad_only`, old dealer 1 instead sends
+    /// `equivocate_to` the honest deal with a zero-padded decommitment.
+    fn reshare_2of3_with(
+        equivocate_to: Option<u8>,
+        pad_only: bool,
+    ) -> (Vec<Outcome>, Vec<Outcome>) {
         let kg_ids = PartyId::sort(vec![pid(1), pid(2), pid(3)], 0);
         let hub = TestHub::new(&kg_ids);
         let kg: Vec<crate::eddsatss::KeygenParty> = (0..3)
@@ -1119,6 +1177,9 @@ mod tests {
         }
         for (i, p) in old_ids.iter().enumerate() {
             let s = match (i, equivocate_to) {
+                (0, Some(t)) if pad_only => {
+                    ResharingParty::new_padding(params(p), keys[i].clone(), vec![t])
+                }
                 (0, Some(t)) => {
                     ResharingParty::new_equivocating(params(p), keys[i].clone(), vec![t])
                 }
@@ -1167,6 +1228,25 @@ mod tests {
         match &old[1] {
             Err(e) => assert!(format!("{e}").contains("digest mismatch"), "{e}"),
             Ok(_) => panic!("honest old party retired its share after an inconsistent reshare"),
+        }
+    }
+
+    /// Audit finding ED-1: an old dealer opens the same commitment with
+    /// zero-padded parts toward one new party. The opening is valid and decodes
+    /// to the same points, so it must not split the round-4 digests (which
+    /// would make every new party abort on a phantom equivocation).
+    #[test]
+    fn padded_decommitment_does_not_split_the_digest() {
+        let (old, new) = reshare_2of3_with(Some(13), true);
+        let new: Vec<Key> = new.into_iter().map(Result::unwrap).collect();
+        for k in &new {
+            k.validate_basic().unwrap();
+            for (a, b) in k.big_xj.iter().zip(&new[0].big_xj) {
+                assert_eq!(a.coords, b.coords);
+            }
+        }
+        for r in &old {
+            assert!(r.as_ref().unwrap().xi.as_be_bytes().is_empty());
         }
     }
 }

@@ -213,7 +213,10 @@ impl Shared {
             };
             let jidx = others[k].index as usize;
             let mut st = self.state.lock();
-            st.kgcs[jidx] = Some(r1.commitment.0);
+            // Canonical (minimal) form: the commitment opens as an integer, so
+            // zero padding is not a different commitment and must not split
+            // the round-1 transcript. Honest commitments are already minimal.
+            st.kgcs[jidx] = Some(commit::strip(&r1.commitment.0));
             st.peer_eph[jidx] = Some(eph);
         }
 
@@ -715,6 +718,32 @@ mod tests {
             Ok(_) => panic!("honest party 1 accepted an equivocated keygen"),
         }
         assert!(res[2].is_err());
+    }
+
+    /// Audit finding ED-1: party 0 shows party 2 its round-1 commitment and
+    /// round-2 decommitment zero-padded. Both still open to the same values,
+    /// so this is not equivocation and must not split the transcript.
+    #[test]
+    fn keygen_zero_padded_commitment_is_not_equivocation() {
+        let ids = party_ids(3);
+        let pad = |b: &mut Vec<u8>| b.insert(0, 0);
+        let tamper = move |from: usize, to: usize, m: &mut Message| {
+            if from == 0 && to == 2 && m.typ == TYPE_R1 {
+                crate::eddsatss::rewrite_msg::<R1Msg>(m, |r1| pad(&mut r1.commitment.0));
+            }
+            if from == 0 && to == 2 && m.typ == TYPE_R2_2 {
+                crate::eddsatss::rewrite_msg::<R2Msg2>(m, |r2| {
+                    r2.de_commitment.iter_mut().for_each(|d| pad(&mut d.0))
+                });
+            }
+        };
+        let keys: Vec<Key> = run_keygen_tampered(&ids, 1, &tamper)
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+        for k in &keys[1..] {
+            assert_eq!(k.eddsa_pub.coords, keys[0].eddsa_pub.coords);
+        }
     }
 
     /// A sealed share rewritten in flight fails the AEAD tag.

@@ -22,13 +22,20 @@ pub(crate) fn commit<R: RngCore>(parts: &[Vec<u8>], rng: &mut R) -> (Vec<u8>, Ve
     (c, d)
 }
 
-/// Recomputes the commitment and checks it equals `c`; returns the parts `D[1..]`.
+/// Recomputes the commitment and checks it equals `c`; returns the parts
+/// `D[1..]` in canonical form (leading zeros stripped).
+///
+/// The commitment hashes each part as an integer, so zero-padded encodings of
+/// the same part open it equally. Returning the canonical form keeps callers
+/// that bind the opened bytes into a digest (resharing's round-4 digest) from
+/// diverging on padding a dealer chose per recipient. Honest openings are
+/// already minimal, so for them this is a no-op.
 pub(crate) fn decommit(c: &[u8], d: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
     if d.len() < 2 {
         return None;
     }
     if hash(d) == strip(c) {
-        Some(d[1..].to_vec())
+        Some(d[1..].iter().map(|p| strip(p)).collect())
     } else {
         None
     }
@@ -40,7 +47,36 @@ fn hash(parts: &[Vec<u8>]) -> Vec<u8> {
     strip(&sha512_256i(&refs))
 }
 
-fn strip(be: &[u8]) -> Vec<u8> {
+/// `be` without its leading zero bytes (the minimal big-endian encoding).
+pub(crate) fn strip(be: &[u8]) -> Vec<u8> {
     let off = be.iter().position(|&x| x != 0).unwrap_or(be.len());
     be[off..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SystemRng;
+
+    /// Audit finding ED-1: a zero-padded opening is valid, and yields exactly
+    /// the same parts as the minimal one.
+    #[test]
+    fn padded_opening_returns_canonical_parts() {
+        let parts = vec![vec![0u8, 0, 7, 1], vec![9u8; 32]];
+        let (c, d) = commit(&parts, &mut SystemRng);
+        let honest = decommit(&c, &d).unwrap();
+        assert_eq!(honest, vec![vec![7u8, 1], vec![9u8; 32]]);
+        let padded: Vec<Vec<u8>> = d
+            .iter()
+            .map(|p| {
+                let mut q = vec![0u8, 0];
+                q.extend_from_slice(p);
+                q
+            })
+            .collect();
+        assert_eq!(decommit(&c, &padded).unwrap(), honest);
+        let mut c_padded = vec![0u8];
+        c_padded.extend_from_slice(&c);
+        assert_eq!(decommit(&c_padded, &padded).unwrap(), honest);
+    }
 }
