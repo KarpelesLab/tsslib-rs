@@ -260,26 +260,27 @@ impl Shared {
             Err(e) => return self.fail_peer(format!("base-OT receiver R invalid: {e}")),
         };
 
-        let st = self.state.lock();
-        let (Some(snd), Some(rcv)) = (st.base_snd.as_ref(), st.base_rcv.as_ref()) else {
-            drop(st);
+        // Move the base-OT states and Δ out of the session state: they are
+        // wiped when this function returns, on every path.
+        let mut st = self.state.lock();
+        let (snd, rcv) = (st.base_snd.take(), st.base_rcv.take());
+        let delta = core::mem::take(&mut st.delta);
+        drop(st);
+        let (Some(snd), Some(rcv)) = (snd, rcv) else {
             return self.deliver(Err(Error::Validation(
                 "pair setup rounds out of order".into(),
             )));
         };
         let Some((k0, k1)) = snd.finalize(&baseot::ReceiverMsg1 { r }) else {
-            drop(st);
             return self.fail_peer("base-OT receiver R has the wrong length".into());
         };
-        let (k0, k1) = (Zeroizing::new(k0), Zeroizing::new(k1));
-        let chosen = Zeroizing::new(rcv.finalize());
+        let chosen = rcv.finalize();
         let state = ExtReceiver::from_base(&k0, &k1).and_then(|as_alice| {
             Ok(PairOTState {
                 as_alice,
-                as_bob: ExtSender::from_base(&st.delta, &chosen)?,
+                as_bob: ExtSender::from_base(&delta, &chosen)?,
             })
         });
-        drop(st);
         self.deliver(state);
     }
 

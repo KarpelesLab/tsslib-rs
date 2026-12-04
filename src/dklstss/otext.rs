@@ -29,7 +29,7 @@ use super::baseot;
 use crate::prelude::*;
 use purecrypto::cipher::{Aes128, Ctr};
 use purecrypto::hash::sha512_256;
-use purecrypto::zeroize::Zeroize;
+use purecrypto::zeroize::{Zeroize, Zeroizing};
 
 /// Computational security parameter (bits).
 pub const KAPPA: usize = 128;
@@ -43,8 +43,14 @@ pub const SEED_LEN: usize = baseot::KEY_LEN;
 /// Output OT key length.
 pub const KEY_LEN: usize = 32;
 
+/// Per-row output keys, wiped when dropped.
+pub type Keys = Zeroizing<Vec<[u8; KEY_LEN]>>;
+
 /// The sender's `(m_0, m_1)` outputs.
-pub type MessagePair = (Vec<[u8; KEY_LEN]>, Vec<[u8; KEY_LEN]>);
+pub type MessagePair = (Keys, Keys);
+
+/// A packed-bit matrix whose rows are secret, wiped when dropped.
+type SecretRows = Zeroizing<Vec<Vec<u8>>>;
 
 /// OT-extension sender state (plays the base-OT *receiver* with choice bits Δ).
 #[derive(Clone)]
@@ -146,7 +152,7 @@ impl ExtSender {
         }
 
         // q_j = PRG(seed_{j,Δ_j}, sid) XOR (Δ_j · u_j).
-        let mut q: Vec<Vec<u8>> = Vec::with_capacity(KAPPA);
+        let mut q: SecretRows = Zeroizing::new(Vec::with_capacity(KAPPA));
         for j in 0..KAPPA {
             let delta_bit = (self.delta[j / 8] >> (j & 7)) & 1;
             let mask = mask_of(delta_bit);
@@ -158,35 +164,36 @@ impl ExtSender {
             q.push(row);
         }
         let q_t = transpose_bits(&q, KAPPA, l);
+        drop(q);
 
         // Consistency check.
         let chi = derive_challenges(sid, &msg.u, l);
         for h in 0..SIGMA {
-            let mut t_prime = [0u8; DELTA_BYTES];
+            let mut t_prime = Zeroizing::new([0u8; DELTA_BYTES]);
             xor_selected_rows(&chi[h], &q_t, l, &mut t_prime);
             let x_bit = (msg.x[h / 8] >> (h & 7)) & 1;
-            let mut expected = msg.t[h];
+            let mut expected = Zeroizing::new(msg.t[h]);
             if x_bit == 1 {
                 for b in 0..DELTA_BYTES {
                     expected[b] ^= self.delta[b];
                 }
             }
-            if expected != t_prime {
+            if *expected != *t_prime {
                 return Err(Error::Validation(format!(
                     "otext: consistency check failed at h={h}"
                 )));
             }
         }
 
-        let mut m0 = Vec::with_capacity(l);
-        let mut m1 = Vec::with_capacity(l);
+        let mut m0 = Zeroizing::new(Vec::with_capacity(l));
+        let mut m1 = Zeroizing::new(Vec::with_capacity(l));
+        let mut xored = Zeroizing::new([0u8; DELTA_BYTES]);
         for i in 0..l {
             m0.push(hash_row(sid, i, &q_t[i]));
-            let mut xored = vec![0u8; DELTA_BYTES];
             for b in 0..DELTA_BYTES {
                 xored[b] = q_t[i][b] ^ self.delta[b];
             }
-            m1.push(hash_row(sid, i, &xored));
+            m1.push(hash_row(sid, i, &xored[..]));
         }
         Ok((m0, m1))
     }
@@ -253,23 +260,21 @@ impl ExtReceiver {
     /// Returns the message for the sender and the receiver's L output keys,
     /// where `keys[i] == m_{c_i}[i]`.
     #[allow(clippy::needless_range_loop)]
-    pub fn extend(
-        &self,
-        sid: &[u8],
-        c: &[u8],
-        l: usize,
-    ) -> Result<(ExtendMsg1, Vec<[u8; KEY_LEN]>), Error> {
+    pub fn extend(&self, sid: &[u8], c: &[u8], l: usize) -> Result<(ExtendMsg1, Keys), Error> {
         validate_l(l)?;
         if c.len() * 8 < l {
             return Err(Error::Validation("otext: choice buffer too small".into()));
         }
         let lb = l / 8;
 
-        let mut t0: Vec<Vec<u8>> = Vec::with_capacity(KAPPA);
-        let mut t1: Vec<Vec<u8>> = Vec::with_capacity(KAPPA);
+        let mut t0: SecretRows = Zeroizing::new(Vec::with_capacity(KAPPA));
+        let mut t1: SecretRows = Zeroizing::new(Vec::with_capacity(KAPPA));
         for j in 0..KAPPA {
-            t0.push(prg_expand(&self.seeds0[j], sid, lb));
-            t1.push(prg_expand(&self.seeds1[j], sid, lb));
+            let (mut r0, mut r1) = (vec![0u8; lb], vec![0u8; lb]);
+            prg_fill(&self.seeds0[j], sid, &mut r0);
+            prg_fill(&self.seeds1[j], sid, &mut r1);
+            t0.push(r0);
+            t1.push(r1);
         }
 
         // u_j = t0_j XOR t1_j XOR c.
@@ -281,8 +286,10 @@ impl ExtReceiver {
             }
             u.push(row);
         }
+        drop(t1);
 
         let v = transpose_bits(&t0, KAPPA, l);
+        drop(t0);
         let chi = derive_challenges(sid, &u, l);
 
         // x_h = XOR_i (c[i] & χ_h[i]); T_h = XOR_i (v[i] & χ_h[i]).
@@ -299,7 +306,8 @@ impl ExtReceiver {
             }
         }
 
-        let keys: Vec<[u8; KEY_LEN]> = (0..l).map(|i| hash_row(sid, i, &v[i])).collect();
+        let mut keys: Keys = Zeroizing::new(Vec::with_capacity(l));
+        keys.extend((0..l).map(|i| hash_row(sid, i, &v[i])));
         Ok((
             ExtendMsg1 {
                 l,
@@ -346,34 +354,40 @@ fn mask_of(bit: u8) -> u8 {
     (-(bit as i8)) as u8 // 0xFF if 1, 0x00 if 0
 }
 
-/// AES-128-CTR PRG keyed by a SHA-512/256 derivation of (seed, sid).
-fn prg_expand(seed: &[u8; SEED_LEN], sid: &[u8], n: usize) -> Vec<u8> {
+/// AES-128-CTR PRG keyed by a SHA-512/256 derivation of (seed, sid). The
+/// output is secret whenever the seed is; it is wiped when dropped.
+fn prg_expand(seed: &[u8; SEED_LEN], sid: &[u8], n: usize) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(vec![0u8; n]);
+    prg_fill(seed, sid, &mut out);
+    out
+}
+
+/// Fills `out` (which must be zeroed) with the [`prg_expand`] stream.
+fn prg_fill(seed: &[u8; SEED_LEN], sid: &[u8], out: &mut [u8]) {
     let tag = sha512_256(b"DKLS23-otext-prg-v2");
-    let mut buf = Vec::with_capacity(64 + 16 + SEED_LEN + sid.len());
+    let mut buf = Zeroizing::new(Vec::with_capacity(64 + 16 + SEED_LEN + sid.len()));
     buf.extend_from_slice(&tag);
     buf.extend_from_slice(&tag);
     buf.extend_from_slice(&(seed.len() as u64).to_le_bytes());
     buf.extend_from_slice(seed);
     buf.extend_from_slice(&(sid.len() as u64).to_le_bytes());
     buf.extend_from_slice(sid);
-    let derived = sha512_256(&buf);
+    let derived = Zeroizing::new(sha512_256(&buf));
 
-    let mut key = [0u8; 16];
-    let mut iv = [0u8; 16];
+    let mut key = Zeroizing::new([0u8; 16]);
+    let mut iv = Zeroizing::new([0u8; 16]);
     key.copy_from_slice(&derived[0..16]);
     iv.copy_from_slice(&derived[16..32]);
 
-    let mut out = vec![0u8; n];
     let mut ctr = Ctr::new(Aes128::new(&key), &iv);
-    ctr.apply_keystream(&mut out);
-    out
+    ctr.apply_keystream(out);
 }
 
 /// Random-oracle output for a κ-bit column vector `v`, byte-exact (unlike the
 /// integer-framed `SHA512_256i_TAGGED`, leading zeros matter here).
 fn hash_row(sid: &[u8], i: usize, v: &[u8]) -> [u8; KEY_LEN] {
     let tag = sha512_256(b"DKLS23-otext-row-v1");
-    let mut buf = Vec::new();
+    let mut buf = Zeroizing::new(Vec::new());
     buf.extend_from_slice(&tag);
     buf.extend_from_slice(&tag);
     buf.extend_from_slice(&(sid.len() as u64).to_le_bytes());
@@ -409,9 +423,10 @@ pub(crate) fn derive_challenges(sid: &[u8], u: &[Vec<u8>], l: usize) -> Vec<Vec<
         .collect()
 }
 
-/// Transposes a packed-bit `rows × cols` matrix to `cols × rows`.
+/// Transposes a packed-bit `rows × cols` matrix to `cols × rows`. The output
+/// holds OT secrets, so it is wiped when dropped.
 #[allow(clippy::needless_range_loop)]
-fn transpose_bits(input: &[Vec<u8>], rows: usize, cols: usize) -> Vec<Vec<u8>> {
+fn transpose_bits(input: &[Vec<u8>], rows: usize, cols: usize) -> SecretRows {
     assert!(
         rows.is_multiple_of(8) && cols.is_multiple_of(8),
         "transpose dims must be multiples of 8"
@@ -419,7 +434,7 @@ fn transpose_bits(input: &[Vec<u8>], rows: usize, cols: usize) -> Vec<Vec<u8>> {
     assert_eq!(input.len(), rows);
     let col_bytes = cols / 8;
     let row_bytes = rows / 8;
-    let mut out: Vec<Vec<u8>> = vec![vec![0u8; row_bytes]; cols];
+    let mut out: SecretRows = Zeroizing::new(vec![vec![0u8; row_bytes]; cols]);
     for (r, in_row) in input.iter().enumerate() {
         let row_byte_idx = r / 8;
         let row_bit_mask = 1u8 << (r & 7);
@@ -439,7 +454,6 @@ fn popcount_byte(b: u8) -> u8 {
     b.count_ones() as u8
 }
 
-/// Splits a flat buffer into `KAPPA` 32-byte seeds.
 // Long-lived key material: wipe it whenever a state (or a clone of one) is
 // dropped, not only on an explicit `zeroize`.
 impl Drop for ExtSender {
@@ -454,6 +468,7 @@ impl Drop for ExtReceiver {
     }
 }
 
+/// Splits a flat buffer into `KAPPA` 32-byte seeds.
 fn chunk_seeds(b: &[u8]) -> Vec<[u8; SEED_LEN]> {
     b.as_chunks::<SEED_LEN>().0.to_vec()
 }

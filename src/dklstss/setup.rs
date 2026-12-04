@@ -7,21 +7,23 @@ use super::otext::{self, ExtReceiver, ExtSender};
 use super::secp;
 use crate::prelude::*;
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
 
 /// Runs one base-OT batch in-process, returning `(ExtReceiver, ExtSender)` where
 /// the ExtReceiver is built from the base-OT *sender* (both keys) and the
 /// ExtSender from the base-OT *receiver* (Δ + chosen keys).
 fn run_base_ot_pair(sid: &[u8], rng: &mut impl RngCore) -> (ExtReceiver, ExtSender) {
-    let mut delta = [0u8; otext::DELTA_BYTES];
-    rng.fill_bytes(&mut delta);
+    // Δ and the base-OT outputs are secret; all are wiped when dropped.
+    let mut delta = Zeroizing::new([0u8; otext::DELTA_BYTES]);
+    rng.fill_bytes(&mut delta[..]);
     let (bo_sender, smsg) = baseot::Sender::new(sid, otext::KAPPA, rng);
-    let (bo_receiver, rmsg) = baseot::Receiver::new(sid, otext::KAPPA, &delta, &smsg, rng)
+    let (bo_receiver, rmsg) = baseot::Receiver::new(sid, otext::KAPPA, &delta[..], &smsg, rng)
         .expect("in-process base-OT receiver");
     let (k0, k1) = bo_sender.finalize(&rmsg).expect("base-OT sender finalize");
     let chosen = bo_receiver.finalize();
     (
         ExtReceiver::from_base(&k0, &k1).expect("ext receiver"),
-        ExtSender::from_base(&delta, &chosen).expect("ext sender"),
+        ExtSender::from_base(&delta[..], &chosen).expect("ext sender"),
     )
 }
 

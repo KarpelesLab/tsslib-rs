@@ -75,7 +75,7 @@ pub struct BobMsg {
 /// Alice's per-session state between [`alice_step1`] and [`alice_step2`].
 pub struct AliceState {
     alpha_be: [u8; 32],
-    keys: Vec<[u8; otext::KEY_LEN]>,
+    keys: otext::Keys,
 }
 
 /// `alpha_be` is Alice's raw ΠMul input — a signing nonce `k_i` or the weighted
@@ -84,10 +84,8 @@ pub struct AliceState {
 impl Drop for AliceState {
     fn drop(&mut self) {
         use purecrypto::zeroize::Zeroize;
+        // `keys` wipes itself (`otext::Keys` is `Zeroizing`).
         self.alpha_be.zeroize();
-        for k in self.keys.iter_mut() {
-            k.zeroize();
-        }
     }
 }
 
@@ -133,11 +131,8 @@ pub fn bob_step1(
     }
     // Rows SCALAR_BITS.. carry Alice's random pad (they exist only to hide α
     // in the KOS check): they are ignored here and wiped with the rest.
+    // Both outputs are `Zeroizing`, so they are wiped when dropped.
     let (m0, m1) = ext_sender.extend(sid, alice_msg)?;
-    let (m0, m1) = (
-        purecrypto::zeroize::Zeroizing::new(m0),
-        purecrypto::zeroize::Zeroizing::new(m1),
-    );
 
     let mut corrections = Vec::with_capacity(SCALAR_BITS);
     let mut u_b = Scalar::ZERO;

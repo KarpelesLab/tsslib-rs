@@ -10,6 +10,7 @@ use crate::prelude::*;
 use crate::tss::hashing::sha512_256i_tagged;
 use purecrypto::ct::{Choice, ConditionallySelectable};
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
 
 /// Per-instance output key length (PRG seed width).
 pub const KEY_LEN: usize = 32;
@@ -17,8 +18,11 @@ pub const KEY_LEN: usize = 32;
 const TAG_KEY: &[u8] = b"DKLS23-baseot-key-v1";
 const TAG_POK: &[u8] = b"DKLS23-baseot-pok-v1";
 
+/// Per-instance output keys, wiped when dropped.
+pub type Keys = Zeroizing<Vec<[u8; KEY_LEN]>>;
+
 /// The sender's two output keys per instance: `(k_0, k_1)`.
-pub type SenderKeys = (Vec<[u8; KEY_LEN]>, Vec<[u8; KEY_LEN]>);
+pub type SenderKeys = (Keys, Keys);
 
 /// The sender's first-round message.
 pub struct SenderMsg1 {
@@ -34,7 +38,8 @@ pub struct ReceiverMsg1 {
     pub r: Vec<ProjectivePoint>,
 }
 
-/// Chou-Orlandi sender state.
+/// Chou-Orlandi sender state. The secret `y` (a secp256k1 [`Scalar`]) wipes
+/// itself on drop.
 pub struct Sender {
     sid: Vec<u8>,
     n: usize,
@@ -42,11 +47,12 @@ pub struct Sender {
     s: ProjectivePoint,
 }
 
-/// Chou-Orlandi receiver state.
+/// Chou-Orlandi receiver state. The choice bits (the OT-extension sender's
+/// long-lived correlation Δ) are wiped on drop, as are the scalars `x`.
 pub struct Receiver {
     sid: Vec<u8>,
     n: usize,
-    bits: Vec<u8>,
+    bits: Zeroizing<Vec<u8>>,
     x: Vec<Scalar>,
     s: ProjectivePoint,
 }
@@ -77,8 +83,8 @@ impl Sender {
         let y_s = self.s.mul(&self.y);
         let neg_y_s = y_s.negate();
 
-        let mut k0 = Vec::with_capacity(self.n);
-        let mut k1 = Vec::with_capacity(self.n);
+        let mut k0 = Zeroizing::new(Vec::with_capacity(self.n));
+        let mut k1 = Zeroizing::new(Vec::with_capacity(self.n));
         for (i, r) in msg.r.iter().enumerate() {
             let y_r = r.mul(&self.y);
             k0.push(derive_key(&self.sid, i, 0, &y_r));
@@ -129,7 +135,7 @@ impl Receiver {
             Receiver {
                 sid: sid.to_vec(),
                 n,
-                bits: bits.to_vec(),
+                bits: Zeroizing::new(bits.to_vec()),
                 x,
                 s: msg.s,
             },
@@ -138,14 +144,14 @@ impl Receiver {
     }
 
     /// Computes the chosen-key output `k_{i, c_i}` per instance.
-    pub fn finalize(&self) -> Vec<[u8; KEY_LEN]> {
-        (0..self.n)
-            .map(|i| {
-                let c = (self.bits[i / 8] >> (i & 7)) & 1;
-                let x_s = self.s.mul(&self.x[i]);
-                derive_key(&self.sid, i, c as usize, &x_s)
-            })
-            .collect()
+    pub fn finalize(&self) -> Keys {
+        let mut out = Zeroizing::new(Vec::with_capacity(self.n));
+        for i in 0..self.n {
+            let c = (self.bits[i / 8] >> (i & 7)) & 1;
+            let x_s = self.s.mul(&self.x[i]);
+            out.push(derive_key(&self.sid, i, c as usize, &x_s));
+        }
+        out
     }
 
     /// Number of OT instances.
@@ -161,7 +167,9 @@ fn pok_session(sid: &[u8]) -> Vec<u8> {
 /// `SHA512_256i_TAGGED(tagKey||sid, [instance, bit, P.x, P.y])` (32 bytes).
 fn derive_key(sid: &[u8], instance: usize, bit: usize, p: &ProjectivePoint) -> [u8; KEY_LEN] {
     let tag = [TAG_KEY, sid].concat();
+    // P is a secret Diffie-Hellman value: wipe its encoding after hashing.
     let (px, py) = secp::affine_be(p);
+    let (px, py) = (Zeroizing::new(px), Zeroizing::new(py));
     let inst = int_be_min(instance as u64);
     let b = int_be_min(bit as u64);
     sha512_256i_tagged(

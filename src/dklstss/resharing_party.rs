@@ -36,6 +36,7 @@ use crate::vecmap::VecMap;
 use alloc::sync::Arc;
 use purecrypto::hash::sha256;
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 
 const TYPE_R1BC: &str = "dkls:reshare:r1bc";
@@ -78,7 +79,9 @@ struct State {
     received_commits: VecMap<String, Vec<ProjectivePoint>>,
     new_ot_snd: VecMap<String, baseot::Sender>,
     new_ot_rcv: VecMap<String, baseot::Receiver>,
-    my_delta: VecMap<String, Vec<u8>>,
+    /// Our OT-extension correlation Δ per peer (secret; wiped on drop). It and
+    /// the base-OT states are taken out (and so wiped) by `finalize`.
+    my_delta: VecMap<String, Zeroizing<Vec<u8>>>,
     new_xi: Scalar,
 }
 
@@ -523,7 +526,7 @@ impl Shared {
             };
             let smsg = baseot::SenderMsg1 { s, pok };
             let sid = pair_base_sid(&self.ssid, &pid.key, &me.key, &me.key);
-            let mut delta = vec![0u8; otext::DELTA_BYTES];
+            let mut delta = Zeroizing::new(vec![0u8; otext::DELTA_BYTES]);
             rng.fill_bytes(&mut delta);
             let Some((rcvr, rmsg)) =
                 baseot::Receiver::new(&sid, otext::KAPPA, &delta, &smsg, &mut rng)
@@ -598,11 +601,16 @@ impl Shared {
         }
 
         // Per-pair OT-extension state with each new peer.
+        // The base-OT states and Δ are moved out of the session state, so they
+        // are wiped when this function returns on any path.
+        let new_ot_rcv = core::mem::take(&mut st.new_ot_rcv);
+        let new_ot_snd = core::mem::take(&mut st.new_ot_snd);
+        let my_delta = core::mem::take(&mut st.my_delta);
         let mut ot: Vec<Option<PairOTState>> = (0..n).map(|_| None).collect();
         for pj in new_others {
             let k = peer_key_str(pj);
-            let chosen = st.new_ot_rcv[&k].finalize();
-            let ext_sender = match ExtSender::from_base(&st.my_delta[&k], &chosen) {
+            let chosen = new_ot_rcv[&k].finalize();
+            let ext_sender = match ExtSender::from_base(&my_delta[&k], &chosen) {
                 Ok(e) => e,
                 Err(e) => return self.deliver(Err(e)),
             };
@@ -614,7 +622,7 @@ impl Shared {
                 Ok(v) => v,
                 Err(e) => return self.deliver(Err(e)),
             };
-            let Some((k0, k1)) = st.new_ot_snd[&k].finalize(&baseot::ReceiverMsg1 { r: peer_r })
+            let Some((k0, k1)) = new_ot_snd[&k].finalize(&baseot::ReceiverMsg1 { r: peer_r })
             else {
                 return self.deliver(Err(Error::Validation(format!(
                     "base-OT sender finalize for {pj} failed"
