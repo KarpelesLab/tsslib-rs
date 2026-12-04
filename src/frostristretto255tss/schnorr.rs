@@ -7,6 +7,7 @@ use crate::prelude::*;
 use purecrypto::ec::ristretto255::RistrettoPoint;
 use purecrypto::hash::sha512;
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
 
 /// A Schnorr proof of knowledge of `x` with `X = x·G`.
 pub struct ZkProof {
@@ -18,15 +19,18 @@ pub struct ZkProof {
 
 impl ZkProof {
     /// Proves knowledge of `x` (with `x_pub = x·G`), bound to `session`.
+    ///
+    /// The nonce is hedged: `k = SHA-512(ctx || "schnorr-pok-nonce" || rand
+    /// || x || session || X) mod L` with 64 fresh random bytes, so a
+    /// repeated or weak RNG output alone cannot make two proofs for
+    /// different secrets or sessions share `k` (which would leak `x`).
     pub fn prove(
         session: &[u8],
         x: &Scalar,
         x_pub: &RistrettoPoint,
         rng: &mut impl RngCore,
     ) -> Self {
-        let mut kb = [0u8; 64];
-        rng.fill_bytes(&mut kb);
-        let k = Scalar::from_bytes_mod_order(&kb);
+        let k = hedged_nonce(session, x, x_pub, rng);
         let r = Ristretto255::mul_base(&k);
         let c = challenge(session, x_pub, &r);
         let t = k.add(&c.mul(x));
@@ -64,6 +68,33 @@ impl ZkProof {
     }
 }
 
+/// The hedged proof nonce: fresh randomness mixed with the secret and
+/// everything the challenge binds. Every buffer holding the secret, the
+/// randomness or the digest is wiped on drop, as is the returned nonce.
+fn hedged_nonce(
+    session: &[u8],
+    x: &Scalar,
+    x_pub: &RistrettoPoint,
+    rng: &mut impl RngCore,
+) -> Zeroizing<Scalar> {
+    let mut rand = Zeroizing::new([0u8; 64]);
+    rng.fill_bytes(&mut *rand);
+    let x_bytes = Zeroizing::new(x.to_bytes());
+    let ctx = Ristretto255::context_string();
+    let tag: &[u8] = b"schnorr-pok-nonce";
+    let mut buf = Zeroizing::new(Vec::with_capacity(
+        ctx.len() + tag.len() + 64 + 32 + session.len() + 32,
+    ));
+    buf.extend_from_slice(ctx);
+    buf.extend_from_slice(tag);
+    buf.extend_from_slice(&*rand);
+    buf.extend_from_slice(&*x_bytes);
+    buf.extend_from_slice(session);
+    buf.extend_from_slice(&Ristretto255::encode_point(x_pub));
+    let digest = Zeroizing::new(sha512(&buf));
+    Zeroizing::new(Scalar::from_bytes_mod_order(&digest))
+}
+
 fn challenge(session: &[u8], x_pub: &RistrettoPoint, r: &RistrettoPoint) -> Scalar {
     let mut buf = Vec::new();
     buf.extend_from_slice(Ristretto255::context_string());
@@ -98,6 +129,27 @@ mod tests {
         let pf = ZkProof::prove(b"session", &x, &xp, &mut SystemRng);
         assert!(pf.verify(b"session", &xp));
         assert!(!pf.verify(b"other", &xp));
+    }
+
+    /// Replays the same bytes on every call, standing in for a stuck RNG.
+    struct StuckRng;
+    impl RngCore for StuckRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0x42);
+        }
+    }
+
+    #[test]
+    fn hedged_nonce_survives_repeated_rng_output() {
+        let (x1, x2) = (rand_scalar(), rand_scalar());
+        let (xp1, xp2) = (Ristretto255::mul_base(&x1), Ristretto255::mul_base(&x2));
+        let p1 = ZkProof::prove(b"s", &x1, &xp1, &mut StuckRng);
+        let p2 = ZkProof::prove(b"s", &x2, &xp2, &mut StuckRng);
+        let p3 = ZkProof::prove(b"other", &x1, &xp1, &mut StuckRng);
+        assert!(p1.verify(b"s", &xp1) && p2.verify(b"s", &xp2) && p3.verify(b"other", &xp1));
+        // Same RNG output, different secret or session: different nonces.
+        assert!(!Ristretto255::eq(&p1.r, &p2.r));
+        assert!(!Ristretto255::eq(&p1.r, &p3.r));
     }
 
     #[test]
