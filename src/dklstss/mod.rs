@@ -20,9 +20,15 @@
 //!
 //! Peer **authentication** is out of scope (the broker is trusted to
 //! authenticate message origin). Peer **equivocation** is caught
-//! cryptographically by an echo-broadcast phase in keygen/refresh/reshare:
-//! disagreeing SHA-256 digests abort with the offending dealer in
-//! [`crate::tss::TssError::culprits`].
+//! cryptographically by an echo-broadcast phase in keygen/refresh/reshare
+//! (and the signing nonce commitments): disagreeing SHA-256 digests abort.
+//! When an echoer disagrees about a third party's commitments,
+//! [`crate::tss::TssError::culprits`] names the conflicting pair (the dealer
+//! and the echoer, ordered by party key): at least one of the two misbehaved —
+//! the dealer equivocated or the echoer lied — but the recipient cannot tell
+//! which. When an echoer disagrees about the recipient's own commitments, the
+//! echoer alone is named. Do not exclude a party on a single two-party report:
+//! a lone malicious echoer can always put an honest dealer in such a pair.
 //!
 //! Peer **confidentiality** is also the transport's job: keygen, refresh and
 //! reshare send each party its VSS share in a point-to-point message without
@@ -112,7 +118,8 @@
 //!   unexplained aborts stop signing with that set;
 //! - rotate the key (reshare to exclude the suspect, or generate a fresh key)
 //!   once an attack is suspected, since each abort may have leaked a share
-//!   bit;
+//!   bit; when the abort names a pair (an echo mismatch), treat both as
+//!   suspects rather than excluding either on that report alone;
 //! - or switch to the opt-in checked path above, which closes the
 //!   selective-failure oracle for the inconsistent-`β` case.
 //!

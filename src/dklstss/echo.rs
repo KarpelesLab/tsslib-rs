@@ -3,11 +3,13 @@
 //!
 //! Each recipient broadcasts `H(received Vᴰ)` for every dealer `D ≠ self`; once
 //! everyone's echoes are in, each party cross-checks them against its own view.
-//! A digest mismatch identifies the equivocating dealer (or the lying echoer
-//! when the disagreement is over the recipient's own commitments). This catches
-//! a peer-code equivocation that the broker contract alone cannot detect (a
-//! malicious dealer handing the broker different bytes per recipient under a
-//! `To == nil` broadcast).
+//! A digest mismatch over a peer dealer's commitments names the conflicting
+//! (dealer, echoer) pair: the dealer may have equivocated or the echoer may have
+//! lied, and the recipient cannot tell which. A mismatch over the recipient's
+//! own commitments names the echoer alone (the recipient knows what it sent).
+//! This catches a peer-code equivocation that the broker contract alone cannot
+//! detect (a malicious dealer handing the broker different bytes per recipient
+//! under a `To == nil` broadcast).
 
 use super::Error;
 use super::secp::{self, ProjectivePoint};
@@ -60,11 +62,18 @@ pub(crate) struct EchoMsg {
 
 /// Cross-checks every echoer's reported digest against the recipient's own view.
 ///
-/// On any mismatch, returns an [`Error::Tss`] naming the most likely culprit:
-/// the dealer for a peer-as-dealer disagreement (dealer equivocation is the
-/// primary threat), or the echoer when it disagrees with the recipient's own
-/// canonical commitments. Missing / unexpected / self entries are treated as
-/// protocol violations attributed to the echoer.
+/// On any mismatch, returns an [`Error::Tss`]:
+/// - peer-as-dealer disagreement: culprits are BOTH the dealer and the echoer,
+///   ordered by party key. The mismatch proves only that at least one of them
+///   misbehaved (the dealer equivocated, or the echoer reported a false
+///   digest); naming the dealer alone would let a single lying echoer get an
+///   honest dealer blamed.
+/// - the echoer disagrees with the recipient's own canonical commitments:
+///   culprit is the echoer alone (the recipient knows what it sent, and the
+///   broker is trusted to deliver it unaltered).
+///
+/// Missing / unexpected / self entries are treated as protocol violations
+/// attributed to the echoer.
 ///
 /// `my_digests` must hold an entry for every party EXCEPT self (peer-as-dealer
 /// cross-checks) plus an entry under `self_key` (the "echoer disagrees with my
@@ -82,15 +91,11 @@ pub(crate) fn verify_echoes(
         all_parties.iter().map(|p| (peer_key_str(p), p)).collect();
     let max_digests = all_parties.len();
 
-    let fail = |cause: String, culprit: &PartyId| -> Error {
-        Error::Tss(Box::new(TssError::new(
-            cause,
-            source,
-            0,
-            None,
-            vec![culprit.clone()],
-        )))
+    let fail_many = |cause: String, culprits: Vec<PartyId>| -> Error {
+        Error::Tss(Box::new(TssError::new(cause, source, 0, None, culprits)))
     };
+    let fail =
+        |cause: String, culprit: &PartyId| -> Error { fail_many(cause, vec![culprit.clone()]) };
 
     for (n, echoer) in echoers.iter().enumerate() {
         let ec = &msgs[n];
@@ -159,11 +164,16 @@ pub(crate) fn verify_echoes(
             }
             match by_key.get(dealer_key).copied() {
                 Some(dealer) => {
-                    return Err(fail(
+                    // Either the dealer equivocated or the echoer lied; we
+                    // cannot tell which, so name both in a fixed order.
+                    let mut pair = vec![dealer.clone(), echoer.clone()];
+                    pair.sort_by(|a, b| a.cmp_key(b));
+                    return Err(fail_many(
                         format!(
-                            "echo from {echoer} reports a different commitment for {dealer} than I received"
+                            "echo from {echoer} reports a different commitment for {dealer} than I received: \
+                             {dealer} equivocated or {echoer} lied (at least one of the two misbehaved)"
                         ),
-                        dealer,
+                        pair,
                     ));
                 }
                 None => {
@@ -256,4 +266,106 @@ fn be_le(a: &[u8], b: &[u8]) -> bool {
         return a.len() < b.len();
     }
     a <= b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = "test-echo";
+
+    fn ids() -> Vec<PartyId> {
+        (1..=3u8)
+            .map(|k| PartyId::new(format!("{k}"), format!("P{k}"), vec![k]))
+            .collect()
+    }
+
+    fn digest_of(p: &PartyId) -> Vec<u8> {
+        commit_digest(SRC, p, core::slice::from_ref(&p.key))
+    }
+
+    /// Party 0's view plus honest echoes from parties 1 and 2.
+    fn honest_setup(all: &[PartyId]) -> (VecMap<String, Vec<u8>>, Vec<PartyId>, Vec<EchoMsg>) {
+        let my: VecMap<String, Vec<u8>> = all
+            .iter()
+            .map(|p| (peer_key_str(p), digest_of(p)))
+            .collect();
+        let echoers = all[1..].to_vec();
+        let msgs = echoers
+            .iter()
+            .map(|e| EchoMsg {
+                digests: all
+                    .iter()
+                    .filter(|p| p.cmp_key(e) != core::cmp::Ordering::Equal)
+                    .map(|p| (peer_key_str(p), B64Bytes(digest_of(p))))
+                    .collect(),
+            })
+            .collect();
+        (my, echoers, msgs)
+    }
+
+    fn culprits(r: Result<(), Error>) -> Vec<PartyId> {
+        match r {
+            Err(Error::Tss(e)) => e.culprits().to_vec(),
+            other => panic!("expected a tss error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn honest_echoes_pass() {
+        let all = ids();
+        let (my, echoers, msgs) = honest_setup(&all);
+        verify_echoes(&my, &peer_key_str(&all[0]), &echoers, &msgs, &all, SRC).unwrap();
+    }
+
+    /// DP-1 regression: a lying echoer (party 2) reports a random digest for
+    /// honest dealer 1. The mismatch must name the echoer as well as the
+    /// dealer, so the liar cannot get an honest dealer blamed alone.
+    #[test]
+    fn lying_echoer_is_named_alongside_the_dealer() {
+        let all = ids();
+        let (my, echoers, mut msgs) = honest_setup(&all);
+        let k1 = peer_key_str(&all[1]);
+        msgs[1].digests.insert(k1, B64Bytes(vec![0xAA; 32]));
+        let c = culprits(verify_echoes(
+            &my,
+            &peer_key_str(&all[0]),
+            &echoers,
+            &msgs,
+            &all,
+            SRC,
+        ));
+        // Deterministic order: by party key.
+        assert_eq!(c, vec![all[1].clone(), all[2].clone()]);
+    }
+
+    /// The order of the named pair does not depend on which is the dealer.
+    #[test]
+    fn conflicting_pair_is_ordered_by_key() {
+        let all = ids();
+        let (my, echoers, mut msgs) = honest_setup(&all);
+        let k2 = peer_key_str(&all[2]);
+        msgs[0].digests.insert(k2, B64Bytes(vec![0xAA; 32]));
+        let c = culprits(verify_echoes(
+            &my,
+            &peer_key_str(&all[0]),
+            &echoers,
+            &msgs,
+            &all,
+            SRC,
+        ));
+        assert_eq!(c, vec![all[1].clone(), all[2].clone()]);
+    }
+
+    /// An echoer disagreeing with the recipient's own commitments is blamed
+    /// alone: the recipient knows what it sent.
+    #[test]
+    fn echoer_disputing_my_own_commitments_is_sole_culprit() {
+        let all = ids();
+        let (my, echoers, mut msgs) = honest_setup(&all);
+        let k0 = peer_key_str(&all[0]);
+        msgs[1].digests.insert(k0.clone(), B64Bytes(vec![0xAA; 32]));
+        let c = culprits(verify_echoes(&my, &k0, &echoers, &msgs, &all, SRC));
+        assert_eq!(c, vec![all[2].clone()]);
+    }
 }
