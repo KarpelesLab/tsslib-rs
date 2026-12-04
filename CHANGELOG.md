@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.18](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.17...v0.2.18) - 2026-12-04
+
+### Fixed
+
+- *(frosttss)* validate keys and reject under-sized committees
+- *(frosttss)* hedge the Schnorr PoK prover nonce
+- *(frost)* wipe secret-share copies in hedged nonce derivation
+- *(dklstss)* wipe base-OT and OT-extension secrets after use
+- *(frostsecp256k1tss)* hedge the keygen/resharing PoK nonce
+- *(frostristretto255tss)* hedge the Schnorr PoK nonce
+- *(frostsecp256k1tss)* wipe share bytes and hash buffers in nonce derivation
+- *(eddsatss)* canonicalize opened commitments before binding them in digests
+- *(dklstss)* name both dealer and echoer on a peer echo mismatch
+- *(ecdsatss)* invert Paillier L(Γ^λ) in constant time
+
 ## [0.2.17](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.16...v0.2.17) - 2026-10-31
 
 ### Fixed
