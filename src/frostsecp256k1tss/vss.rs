@@ -10,6 +10,7 @@ use super::suite::{
 use crate::prelude::*;
 use purecrypto::hash::sha256;
 use purecrypto::rng::RngCore;
+use purecrypto::zeroize::Zeroizing;
 
 /// A uniformly random non-zero scalar.
 pub(crate) fn random_scalar(rng: &mut impl RngCore) -> Scalar {
@@ -106,8 +107,10 @@ pub(crate) struct ZkProof {
 }
 
 impl ZkProof {
+    /// The nonce is hedged (see [`hedged_nonce`]), so a repeated RNG output
+    /// alone cannot make two proofs for different secrets share `k`.
     pub(crate) fn prove(session: &[u8], x: &Scalar, x_pub: &Point, rng: &mut impl RngCore) -> Self {
-        let k = random_scalar(rng);
+        let k = hedged_nonce(session, x, x_pub, rng);
         let r = mul_base(&k);
         let c = challenge(session, x_pub, &r);
         ZkProof {
@@ -139,6 +142,32 @@ impl ZkProof {
             r: decode_point(r).ok_or_else(|| Error::Validation("invalid PoK R".into()))?,
             t: decode_scalar(t).ok_or_else(|| Error::Validation("invalid PoK t".into()))?,
         })
+    }
+}
+
+/// The PoK nonce `k = H(ctx, "pok-nonce", rand || x || session || X)`
+/// (non-zero) with 32 fresh random bytes: fresh randomness mixed with the
+/// secret and everything the challenge binds. The secret's bytes, the buffer
+/// holding them and the returned nonce are wiped on drop.
+fn hedged_nonce(
+    session: &[u8],
+    x: &Scalar,
+    x_pub: &Point,
+    rng: &mut impl RngCore,
+) -> Zeroizing<Scalar> {
+    let x_be = Zeroizing::new(x.to_bytes_be());
+    let x_pub_enc = encode_point(x_pub).unwrap_or([0; ELEMENT_LEN]);
+    loop {
+        let mut buf = Zeroizing::new(Vec::with_capacity(64 + session.len() + ELEMENT_LEN));
+        buf.resize(32, 0);
+        rng.fill_bytes(&mut buf[..32]);
+        buf.extend_from_slice(&*x_be);
+        buf.extend_from_slice(session);
+        buf.extend_from_slice(&x_pub_enc);
+        let k = Zeroizing::new(TR.hash_to_scalar(b"pok-nonce", &buf));
+        if !bool::from(k.is_zero()) {
+            return k;
+        }
     }
 }
 
@@ -239,6 +268,27 @@ mod tests {
         assert!(back.verify(b"session", &xp));
         assert!(!back.verify(b"other", &xp));
         assert!(!back.verify(b"session", &mul_base(&Scalar::ONE)));
+    }
+
+    /// Replays the same bytes on every call, standing in for a stuck RNG.
+    struct StuckRng;
+    impl RngCore for StuckRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0x42);
+        }
+    }
+
+    #[test]
+    fn pok_nonce_survives_repeated_rng_output() {
+        let (x1, x2) = (random_scalar(&mut SystemRng), random_scalar(&mut SystemRng));
+        let (xp1, xp2) = (mul_base(&x1), mul_base(&x2));
+        let p1 = ZkProof::prove(b"s", &x1, &xp1, &mut StuckRng);
+        let p2 = ZkProof::prove(b"s", &x2, &xp2, &mut StuckRng);
+        let p3 = ZkProof::prove(b"other", &x1, &xp1, &mut StuckRng);
+        assert!(p1.verify(b"s", &xp1) && p2.verify(b"s", &xp2) && p3.verify(b"other", &xp1));
+        // Same RNG output, different secret or session: different nonces.
+        assert!(!point_eq(&p1.r, &p2.r));
+        assert!(!point_eq(&p1.r, &p3.r));
     }
 
     #[test]
