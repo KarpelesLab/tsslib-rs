@@ -32,6 +32,7 @@
 //! | [`frosttss`]               | FROST(Ed25519, SHA-512), RFC 9591        | Ed25519 signatures      |
 //! | [`frostristretto255tss`]   | FROST(ristretto255, SHA-512), RFC 9591   | Ristretto255 signatures |
 //! | [`frostsecp256k1tss`]      | FROST(secp256k1, SHA-256), RFC 9591      | BIP340 / Taproot        |
+//! | [`frosted448tss`]          | FROST(Ed448, SHAKE256), RFC 9591         | Ed448 signatures        |
 //! | [`mldsatss`]               | Threshold ML-DSA-44 (FIPS 204)           | ML-DSA signatures       |
 //! | [`dklstss`]                | Threshold ECDSA / secp256k1 (DKLs23)     | ECDSA signatures        |
 //! | [`ecdsatss`]               | Legacy threshold ECDSA (GG18/GG20)       | ECDSA signatures        |
@@ -73,6 +74,7 @@
         feature = "frosttss",
         feature = "frostristretto255tss",
         feature = "frostsecp256k1tss",
+        feature = "frosted448tss",
         feature = "mldsatss",
         feature = "dklstss",
         feature = "ecdsatss",
@@ -94,6 +96,7 @@ pub mod rng;
     feature = "frosttss",
     feature = "frostristretto255tss",
     feature = "frostsecp256k1tss",
+    feature = "frosted448tss",
     feature = "mldsatss",
     feature = "eddsatss"
 ))]
@@ -115,6 +118,9 @@ pub mod frostristretto255tss;
 
 #[cfg(feature = "frostsecp256k1tss")]
 pub mod frostsecp256k1tss;
+
+#[cfg(feature = "frosted448tss")]
+pub mod frosted448tss;
 
 #[cfg(feature = "mldsatss")]
 pub mod mldsatss;

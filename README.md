@@ -24,6 +24,7 @@ hand-rolled field arithmetic.
 | `frosttss`               | FROST(Ed25519, SHA-512) — RFC 9591      | Ed25519 signatures      | Edwards25519    |
 | `frostristretto255tss`   | FROST(ristretto255, SHA-512) — RFC 9591 | Ristretto255 signatures | ristretto255    |
 | `frostsecp256k1tss`      | FROST(secp256k1, SHA-256) — RFC 9591    | BIP340 / Taproot        | secp256k1       |
+| `frosted448tss`          | FROST(Ed448, SHAKE256) — RFC 9591       | Ed448 signatures        | Edwards448      |
 | `mldsatss`               | Threshold ML-DSA-44 — FIPS 204          | ML-DSA signatures       | ML-DSA-44       |
 | `dklstss`                | Threshold ECDSA — DKLs23                | ECDSA signatures        | secp256k1       |
 | `ecdsatss`               | Threshold ECDSA — GG18/GG20             | ECDSA signatures        | secp256k1       |
@@ -114,6 +115,7 @@ src/
   frosttss/                FROST(Ed25519)            keygen · sign · reshare · HD
   frostristretto255tss/    FROST(ristretto255)       keygen · sign · reshare
   frostsecp256k1tss/       FROST(secp256k1) Taproot  keygen · BIP340/341 sign · reshare · BIP32 · import
+  frosted448tss/           FROST(Ed448)              keygen · sign · reshare · standard Ed448 out
   mldsatss/                Threshold ML-DSA-44       dealer + DKG keygen · sync/broker sign (+ hyperball)
   dklstss/                 Threshold ECDSA (DKLs23)  sync + broker keygen/sign/reshare/refresh/pair-setup · presign
   ecdsatss/                Threshold ECDSA (GG18)    broker keygen/sign/reshare · import · legacy save format

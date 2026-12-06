@@ -50,7 +50,7 @@ jobs:
 
       # Every protocol over the binary wire format only (no serde_json).
       - name: Test (binary encoding, no json)
-        run: cargo test --no-default-features --features std,frosttss,frostristretto255tss,frostsecp256k1tss,mldsatss,dklstss,ecdsatss,eddsatss
+        run: cargo test --no-default-features --features std,frosttss,frostristretto255tss,frostsecp256k1tss,frosted448tss,mldsatss,dklstss,ecdsatss,eddsatss
 
       # The legacy ecdsatss fixtures (frozen keys in the GG18/GG20 save format)
       # must keep loading and signing. Ignored in debug builds for speed; a few
@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux' # feature gating is platform-independent
         shell: bash
         run: |
-          for f in frosttss frostristretto255tss frostsecp256k1tss mldsatss dklstss ecdsatss eddsatss; do
+          for f in frosttss frostristretto255tss frostsecp256k1tss frosted448tss mldsatss dklstss ecdsatss eddsatss; do
             echo "::group::$f"
             cargo clippy --no-default-features --features "$f" --all-targets -- -D warnings
             echo "::endgroup::"
@@ -86,7 +86,7 @@ jobs:
         run: cargo check --all-targets --all-features
 
       - name: Check (all protocols, no std)
-        run: cargo check --no-default-features --features frosttss,frostristretto255tss,frostsecp256k1tss,mldsatss,dklstss,ecdsatss,eddsatss
+        run: cargo check --no-default-features --features frosttss,frostristretto255tss,frostsecp256k1tss,frosted448tss,mldsatss,dklstss,ecdsatss,eddsatss
 
   no_std:
     name: no_std build (${{ matrix.target }})
@@ -113,7 +113,7 @@ jobs:
       - name: Clippy (all protocols, no std)
         run: >-
           cargo clippy --target ${{ matrix.target }} --no-default-features
-          --features frosttss,frostristretto255tss,frostsecp256k1tss,mldsatss,dklstss,ecdsatss,eddsatss
+          --features frosttss,frostristretto255tss,frostsecp256k1tss,frosted448tss,mldsatss,dklstss,ecdsatss,eddsatss
           -- -D warnings
 
   docs:

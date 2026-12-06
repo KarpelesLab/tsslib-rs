@@ -17,7 +17,7 @@ name = "tsslib"
 # Each protocol is gated so downstream users can compile only what they need;
 # each pulls in exactly the purecrypto curve/lattice features it requires.
 # `default` pulls in everything.
-default = ["std", "json", "error-messages", "frosttss", "frostristretto255tss", "frostsecp256k1tss", "mldsatss", "dklstss", "ecdsatss", "eddsatss"]
+default = ["std", "json", "error-messages", "frosttss", "frostristretto255tss", "frostsecp256k1tss", "frosted448tss", "mldsatss", "dklstss", "ecdsatss", "eddsatss"]
 
 # The crate is `#![no_std]` + `alloc`. `std` adds OS randomness (without it,
 # register one with `rng::set_entropy_source`), the blocking `wait()` on every
@@ -44,6 +44,8 @@ frostristretto255tss = ["purecrypto/ristretto255", "purecrypto/cipher", "purecry
 # BIP341 Taproot tweak and BIP32 non-hardened derivation. bip340 backs the
 # tagged hashes and the final self-check.
 frostsecp256k1tss = ["purecrypto/hazmat-secp256k1", "purecrypto/bip340", "purecrypto/cipher", "purecrypto/kdf"]
+# FROST(Ed448, SHAKE256) — RFC 9591 §6.3. Ed448-compatible output.
+frosted448tss = ["purecrypto/hazmat-edwards448", "purecrypto/cipher", "purecrypto/kdf"]
 # Threshold ML-DSA-44 (FIPS 204) — "Threshold Signatures Reloaded".
 # hazmat-mldsa exposes the low-level Poly/NTT/sampler/packing API.
 # ec/cipher/kdf back the X25519+HKDF+ChaCha20-Poly1305 envelope sealing the
@@ -65,7 +67,7 @@ eddsatss = ["purecrypto/hazmat-edwards25519", "purecrypto/hash", "purecrypto/cip
 # primitives). Pulled from crates.io so tsslib is itself publishable.
 # `hash` and `rng` are unconditional: the always-compiled `tss` module
 # re-exports `purecrypto::hash::HashAlgorithm`, and `rng` backs `tsslib::rng`.
-purecrypto = { version = "0.10.1", default-features = false, features = ["alloc", "hash", "rng"] }
+purecrypto = { version = "0.10.8", default-features = false, features = ["alloc", "hash", "rng"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 # arbitrary_precision: emit/parse big-integer JSON numbers (>2^53) losslessly,
 # as the save formats store them.
@@ -79,4 +81,4 @@ hex = "0.4"
 serde_json = "1"
 # Tests always link `std`, so give them OS randomness even under
 # `--no-default-features`.
-purecrypto = { version = "0.10.1", default-features = false, features = ["std"] }
+purecrypto = { version = "0.10.8", default-features = false, features = ["std"] }
