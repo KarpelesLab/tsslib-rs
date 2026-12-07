@@ -83,12 +83,26 @@ pub fn create<C: Ciphersuite>(
         poly.push(random_scalar(rng));
     }
 
+    share_polynomial::<C>(&poly, ids)
+}
+
+/// The sharing defined by `poly` (`a_0..a_t`; the threshold is
+/// `poly.len() - 1`): the Feldman commitments and one [`Share`] per id.
+/// Fails if the threshold/`ids` do not pass [`check_indexes`].
+pub fn share_polynomial<C: Ciphersuite>(
+    poly: &[Scalar],
+    ids: &[Vec<u8>],
+) -> Result<(Vec<C::Point>, Vec<Share>), VssError> {
+    if poly.is_empty() {
+        return Err(VssError("empty polynomial"));
+    }
+    check_indexes(poly.len() - 1, ids)?;
     let commitments: Vec<C::Point> = poly.iter().map(C::mul_base).collect();
     let shares: Vec<Share> = ids
         .iter()
         .map(|id| Share {
             id: id.clone(),
-            value: eval(&poly, &scalar_from_be_mod_l(id)),
+            value: eval(poly, &scalar_from_be_mod_l(id)),
         })
         .collect();
     Ok((commitments, shares))

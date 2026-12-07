@@ -35,6 +35,7 @@ mod hd;
 mod key;
 mod keygen;
 mod resharing;
+mod seed;
 mod signature;
 mod signing;
 mod suite;

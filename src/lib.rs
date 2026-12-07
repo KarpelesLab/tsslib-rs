@@ -96,6 +96,13 @@ pub mod rng;
     feature = "frosttss",
     feature = "frostristretto255tss",
     feature = "frostsecp256k1tss",
+    feature = "frosted448tss"
+))]
+pub mod seed;
+#[cfg(any(
+    feature = "frosttss",
+    feature = "frostristretto255tss",
+    feature = "frostsecp256k1tss",
     feature = "frosted448tss",
     feature = "mldsatss",
     feature = "eddsatss"

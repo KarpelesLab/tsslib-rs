@@ -44,6 +44,7 @@ mod keyimage;
 mod point;
 mod resharing;
 mod schnorr;
+mod seed;
 mod signature;
 mod signing;
 

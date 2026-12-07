@@ -16,6 +16,7 @@ mod key;
 mod keygen;
 mod resharing;
 mod schnorr;
+mod seed;
 mod signature;
 mod signing;
 

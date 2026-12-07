@@ -69,8 +69,15 @@ pub(crate) fn create(
     for _ in 0..threshold {
         poly.push(random_scalar(rng));
     }
+    share_polynomial(&poly, ids)
+}
+
+/// The sharing defined by `poly` (`a_0..a_t`): the Feldman commitments and
+/// one share `f(id)` per entry of `ids`. Callers run [`check_indexes`] on
+/// `ids` first.
+pub(crate) fn share_polynomial(poly: &[Scalar], ids: &[Vec<u8>]) -> (Vec<Point>, Vec<Scalar>) {
     let commitments = poly.iter().map(mul_base).collect();
-    let shares = ids.iter().map(|id| eval(&poly, &id_scalar(id))).collect();
+    let shares = ids.iter().map(|id| eval(poly, &id_scalar(id))).collect();
     (commitments, shares)
 }
 

@@ -16,6 +16,7 @@ pub mod aead {
 pub mod binding;
 pub mod commitments;
 mod ed25519;
+pub(crate) mod seed;
 pub mod vss;
 
 #[cfg(feature = "frostristretto255tss")]

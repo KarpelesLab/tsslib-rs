@@ -56,18 +56,30 @@ pub(crate) fn create(
     ids: &[Vec<u8>],
     rng: &mut impl RngCore,
 ) -> Result<(Vec<EdwardsPoint>, Vec<Share>), &'static str> {
-    check_indexes(threshold, ids)?;
     let mut poly: Vec<Scalar> = Vec::with_capacity(threshold + 1);
     poly.push(secret.clone());
     for _ in 0..threshold {
         poly.push(random_scalar(rng));
     }
+    share_polynomial(&poly, ids)
+}
+
+/// The sharing defined by `poly` (`a_0..a_t`, degree `poly.len() - 1`):
+/// the Feldman commitments and one [`Share`] per id.
+pub(crate) fn share_polynomial(
+    poly: &[Scalar],
+    ids: &[Vec<u8>],
+) -> Result<(Vec<EdwardsPoint>, Vec<Share>), &'static str> {
+    if poly.is_empty() {
+        return Err("empty polynomial");
+    }
+    check_indexes(poly.len() - 1, ids)?;
     let commitments = poly.iter().map(mul_base).collect();
     let shares = ids
         .iter()
         .map(|id| Share {
             id: id.clone(),
-            value: eval(&poly, &scalar_from_be_mod_l(id)),
+            value: eval(poly, &scalar_from_be_mod_l(id)),
         })
         .collect();
     Ok((commitments, shares))

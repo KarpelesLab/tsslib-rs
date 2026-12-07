@@ -96,6 +96,31 @@ formatter) out of firmware — about 20 KB with dklstss on thumbv7em.
 tsslib = { version = "0.3", default-features = false, features = ["frostsecp256k1tss"] }
 ```
 
+### Seed-based recovery (FROST)
+
+All four FROST modules let members back up their key share with a wallet seed
+they already keep (for example a BIP39 seed). See `tsslib::seed`.
+
+- **Seeded keygen**: `Keygen::new_seeded(params, seed, label)` derives each
+  dealer's DKG polynomial from its seed, the label, the threshold and the
+  committee. If the same members run it again with the same seeds, they get the
+  same key and shares, so only the parameters need remembering. Every original
+  member must take part.
+- **Descriptors**: after keygen or a resharing, each member publishes
+  `key.seed_offset(seed, label, epoch)`, which is its share masked by a pad
+  derived from its seed. `key.descriptor(threshold, label, epoch, &offsets)`
+  collects the offsets with the group's public data. The group signs
+  `descriptor.signing_message()` with a normal signing session and stores the
+  signature in the descriptor. Later, `Key::recover(&descriptor, seed, &party)`
+  rebuilds that member's key from its seed alone, with no other party online,
+  and checks the result against the member's verification share. The
+  descriptor holds no secrets. Bump the epoch whenever the shares change.
+
+Whoever holds a member's seed and a descriptor holds that member's share. A
+seeded keygen also stays reproducible by its original members even after a
+resharing removes one of them. Use it for fixed groups whose seeds are all
+trusted for the lifetime of the key.
+
 ### `no_std`
 
 The crate is `#![no_std]` and needs only `alloc`. The default `std` feature
@@ -111,6 +136,7 @@ place of spin locks. On a bare-metal target, register a CSPRNG with
 src/
   tss/        core: PartyId, TssError, Message, MessageBroker
   wire.rs     compact streaming binary encoding for keys and messages
+  seed.rs     seed-based FROST share recovery: seeded keygen, descriptors
   frost/      shared FROST core: ciphersuite, binding, VSS, AEAD, commitments
   frosttss/                FROST(Ed25519)            keygen · sign · reshare · HD
   frostristretto255tss/    FROST(ristretto255)       keygen · sign · reshare

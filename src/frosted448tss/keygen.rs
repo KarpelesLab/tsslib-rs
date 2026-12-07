@@ -13,7 +13,7 @@ use super::Error;
 use super::key::Key;
 use super::schnorr::ZkProof;
 use super::suite::{
-    CONTEXT_STRING, ELEMENT_LEN, EdwardsPoint, decode_point, decode_scalar, encode_point,
+    CONTEXT_STRING, ELEMENT_LEN, EdwardsPoint, Scalar, decode_point, decode_scalar, encode_point,
     encode_scalar, is_identity, random_scalar, scalar_from_be_mod_l, strip,
 };
 use super::vss;
@@ -67,6 +67,8 @@ pub struct Keygen {
 
 struct Shared {
     params: Parameters,
+    /// The seeded polynomial, if any; taken by round 1.
+    poly: Mutex<Option<Vec<Scalar>>>,
     state: Mutex<State>,
     result_tx: Mutex<Option<Sender<Result<Key, Error>>>>,
 }
@@ -97,12 +99,36 @@ impl Drop for State {
 impl Keygen {
     /// Starts the FROST(Ed448) Pedersen DKG for this party.
     pub fn new(params: Parameters) -> Result<Keygen, Error> {
+        Self::start(params, None)
+    }
+
+    /// Starts the DKG with this party's polynomial derived from `seed` (at
+    /// least [`crate::seed::MIN_SEED_LEN`] bytes), `label`, the threshold
+    /// and the committee instead of sampled. If every party runs it again
+    /// with the same seed, label, committee and threshold, the resulting
+    /// keys are identical. All other randomness (session nonces, share
+    /// encryption, proofs) stays random. See [`crate::seed`].
+    pub fn new_seeded(params: Parameters, seed: &[u8], label: &[u8]) -> Result<Keygen, Error> {
+        let ks: Vec<Vec<u8>> = params.parties().iter().map(|p| p.key.clone()).collect();
+        let poly = crate::seed::dkg_polynomial::<super::seed::Ed448Seed>(
+            seed,
+            label,
+            params.threshold(),
+            &ks,
+            &params.party_id().key,
+        )
+        .map_err(|e| Error::Validation(format!("seed: {e}")))?;
+        Self::start(params, Some(poly))
+    }
+
+    fn start(params: Parameters, poly: Option<Vec<Scalar>>) -> Result<Keygen, Error> {
         let ks: Vec<Vec<u8>> = params.parties().iter().map(|p| p.key.clone()).collect();
         vss::check_indexes(params.threshold(), &ks)
             .map_err(|e| Error::Validation(format!("keygen committee: {e}")))?;
         let (tx, rx) = channel();
         let shared = Arc::new(Shared {
             params,
+            poly: Mutex::new(poly),
             state: Mutex::new(State {
                 vs: Vec::new(),
                 shares: Vec::new(),
@@ -161,9 +187,14 @@ impl Shared {
             .collect();
         let me_idx = self.params.party_index();
 
-        let a_i_0 = random_scalar(&mut rng);
-        let (vs, shares) = vss::create(threshold, &a_i_0, &ks, &mut rng)
-            .expect("committee checked in Keygen::new");
+        let poly = self
+            .poly
+            .lock()
+            .take()
+            .unwrap_or_else(|| (0..=threshold).map(|_| random_scalar(&mut rng)).collect());
+        let a_i_0 = poly[0].clone();
+        let (vs, shares) =
+            vss::share_polynomial(&poly, &ks).expect("committee checked in Keygen::new");
 
         let mut session_nonce = [0u8; SESSION_NONCE_LEN];
         rng.fill_bytes(&mut session_nonce);
@@ -530,6 +561,24 @@ pub(crate) mod tests {
                 .collect(),
             0,
         )
+    }
+
+    pub(crate) fn run_seeded_keygen(
+        ids: &[PartyId],
+        t: usize,
+        seeds: &[Vec<u8>],
+        label: &[u8],
+    ) -> Vec<Key> {
+        let hub = TestHub::new(ids);
+        let kgs: Vec<Keygen> = (0..ids.len())
+            .map(|i| {
+                let params = Parameters::new(ids.to_vec(), &ids[i], t, hub.broker(i));
+                Keygen::new_seeded(params, &seeds[i], label).unwrap()
+            })
+            .collect();
+        kgs.iter()
+            .map(|kg| kg.wait().expect("keygen succeeds"))
+            .collect()
     }
 
     pub(crate) fn run_keygen(ids: &[PartyId], t: usize) -> Vec<Key> {

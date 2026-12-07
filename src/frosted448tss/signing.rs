@@ -321,7 +321,7 @@ fn nonce_commitment(b: &[u8]) -> Option<EdwardsPoint> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::frosted448tss::keygen::tests::{party_ids, run_keygen};
     use crate::frosted448tss::suite::{generator, identity};
@@ -351,6 +351,11 @@ mod tests {
             .iter()
             .map(|s| s.wait().expect("signing succeeds"))
             .collect()
+    }
+
+    /// The aggregate signature `committee` produces over `msg`.
+    pub(crate) fn sign_with(keys: &[Key], committee: &[PartyId], t: usize, msg: &[u8]) -> Vec<u8> {
+        sign(keys, committee, t, msg).swap_remove(0).signature
     }
 
     /// The aggregate is a standard Ed448 signature: purecrypto's RFC 8032
