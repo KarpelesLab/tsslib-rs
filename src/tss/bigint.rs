@@ -146,7 +146,11 @@ impl Serialize for BigUintDec {
         // serializes verbatim as a bare number token under serde_json.
         #[cfg(feature = "json")]
         {
-            serde_json::Number::from_string_unchecked(be_to_decimal(&self.0)).serialize(s)
+            use core::str::FromStr as _;
+            use serde::ser::Error as _;
+            serde_json::Number::from_str(&be_to_decimal(&self.0))
+                .map_err(S::Error::custom)?
+                .serialize(s)
         }
         #[cfg(not(feature = "json"))]
         {
