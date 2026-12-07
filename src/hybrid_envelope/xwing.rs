@@ -1,10 +1,8 @@
 //! X-Wing hybrid KEM (X25519 + ML-KEM-768), per
 //! draft-connolly-cfrg-xwing-kem-11.
 //!
-//! Used by [`crate::share_aead`] so that a recorded DKG/resharing transcript
-//! stays confidential against an attacker who later gains a quantum computer
-//! (the X25519 half alone would not), while remaining at least as strong as
-//! X25519 if ML-KEM turns out to be weak.
+//! **Experimental.** Used by [`super`] (the hybrid share envelope); not used
+//! by any protocol in this crate.
 //!
 //! The decapsulation key is the 32-byte seed; both component keys are expanded
 //! from it with SHAKE256 on demand.
@@ -155,7 +153,7 @@ mod tests {
     /// one per line: `seed pk eseed ct ss`.
     #[test]
     fn draft_test_vectors() {
-        let data = include_str!("../testdata/xwing-draft-11.txt");
+        let data = include_str!("../../testdata/xwing-draft-11.txt");
         let mut n = 0;
         for line in data.lines().filter(|l| !l.trim().is_empty()) {
             let f: Vec<&str> = line.split_whitespace().collect();

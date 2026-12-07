@@ -1,9 +1,9 @@
 //! Threshold-EdDSA distributed key generation over a `MessageBroker` (3 rounds).
 //!
 //! Round 1 broadcasts a hash commitment to the
-//! dealer's Feldman-VSS commitment points plus a fresh ephemeral (X25519 + X-Wing) key;
+//! dealer's Feldman-VSS commitment points plus a fresh ephemeral X25519 key;
 //! round 2 unicasts each peer its Shamir share sealed under the pairwise
-//! hybrid X25519 + X-Wing (ML-KEM-768) envelope and broadcasts the commitment opening plus a
+//! X25519/ChaCha20-Poly1305 envelope and broadcasts the commitment opening plus a
 //! Schnorr proof of knowledge of `u_i` (the secret behind `vs[0]`); the final
 //! step verifies every peer's opening, proof, and share, then assembles this
 //! party's [`Key`].
@@ -37,7 +37,7 @@ use purecrypto::ec::edwards25519::hazmat::{EdwardsPoint, Scalar};
 use purecrypto::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
-// v2: round 1 carries an ephemeral (X25519 + X-Wing) key, round-2 shares are sealed, and
+// v2: round 1 carries an ephemeral X25519 key, round-2 shares are sealed, and
 // round 2 binds the round-1 transcript hash. v1 peers fail on the type string.
 const TYPE_R1: &str = "eddsa:keygen:v2:round1";
 const TYPE_R2_1: &str = "eddsa:keygen:v2:round2-1";
@@ -68,9 +68,9 @@ struct State {
 
     kgcs: Vec<Option<Vec<u8>>>, // commitment C per party index
 
-    eph_priv: aead::EphemeralSecret,
-    eph_pub: aead::EphemeralPublic,
-    peer_eph: Vec<Option<aead::EphemeralPublic>>, // ephemeral pub per party index
+    eph_priv: [u8; 32],
+    eph_pub: [u8; 32],
+    peer_eph: Vec<Option<[u8; 32]>>, // ephemeral X25519 pub per party index
     /// Hash of the full round-1 transcript, as seen by this party.
     transcript: Vec<u8>,
 
@@ -81,7 +81,7 @@ struct State {
     r2_join: u8,
 }
 
-/// The ephemeral private key opens and seals the share envelopes; wiped with the
+/// The X25519 private key opens and seals the share envelopes; wiped with the
 /// session.
 impl Drop for State {
     fn drop(&mut self) {
@@ -104,8 +104,8 @@ impl KeygenParty {
                 shares: Vec::new(),
                 decommit: Vec::new(),
                 kgcs: (0..n).map(|_| None).collect(),
-                eph_priv: aead::EphemeralSecret::default(),
-                eph_pub: aead::EphemeralPublic::default(),
+                eph_priv: [0u8; 32],
+                eph_pub: [0u8; 32],
                 peer_eph: (0..n).map(|_| None).collect(),
                 transcript: Vec::new(),
                 r2m1: Vec::new(),
@@ -207,7 +207,7 @@ impl Shared {
                 Ok(v) => v,
                 Err(e) => return self.deliver(Err(e.into())),
             };
-            let eph = match aead::parse_public_key(&r1.eph_pub.0) {
+            let eph: [u8; 32] = match r1.eph_pub.0.as_slice().try_into() {
                 Ok(a) => a,
                 Err(_) => return self.fail("keygen: malformed ephemeral key from peer"),
             };
@@ -240,7 +240,7 @@ impl Shared {
             let st = self.state.lock();
             (
                 st.shares.clone(),
-                Zeroizing::new(st.eph_priv.clone()),
+                Zeroizing::new(st.eph_priv),
                 st.eph_pub,
                 st.peer_eph.clone(),
             )
@@ -353,7 +353,7 @@ impl Shared {
             let st = self.state.lock();
             (
                 st.transcript.clone(),
-                Zeroizing::new(st.eph_priv.clone()),
+                Zeroizing::new(st.eph_priv),
                 st.eph_pub,
                 st.peer_eph.clone(),
             )
@@ -523,23 +523,16 @@ fn round1_transcript(ssid: &[u8], parties: &[PartyId], st: &State) -> Option<Vec
 }
 
 /// Associated data for a sealed round-2 share: the round-1 transcript hash,
-/// both parties' keys, and both ephemeral (X25519 + X-Wing) keys.
+/// both parties' keys, and both ephemeral X25519 keys.
 fn keygen_round2_ad(
     transcript: &[u8],
     sender: &PartyId,
     recipient: &PartyId,
-    sender_eph: &[u8],
-    recipient_eph: &[u8],
+    sender_eph: &[u8; 32],
+    recipient_eph: &[u8; 32],
 ) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(
-        AD_PREFIX.len()
-            + transcript.len()
-            + 16
-            + sender.key.len()
-            + recipient.key.len()
-            + sender_eph.len()
-            + recipient_eph.len(),
-    );
+    let mut ad =
+        Vec::with_capacity(AD_PREFIX.len() + 32 * 3 + 16 + sender.key.len() + recipient.key.len());
     ad.extend_from_slice(AD_PREFIX);
     ad.extend_from_slice(transcript);
     for k in [&sender.key, &recipient.key] {
@@ -789,7 +782,7 @@ mod tests {
         assert_eq!(seen.len(), 6);
         for ct in seen.iter() {
             // nonce(12) || ciphertext || tag(16).
-            assert!(ct.len() > aead::SEAL_OVERHEAD_BYTES);
+            assert!(ct.len() > 12 + 16);
         }
         for k in &keys {
             k.validate_basic().unwrap();

@@ -2,7 +2,7 @@
 //! preserving the group public key.
 //!
 //! Like the Ed25519 variant but: the round-3 sub-shares are encrypted (new
-//! members publish a fresh ephemeral (X25519 + X-Wing) key + nonce in a round-2 ACK so old
+//! members publish a fresh ephemeral X25519 key + nonce in a round-2 ACK so old
 //! dealers can seal each share), and the polynomial is committed with the
 //! byte-based [`commit_elements`](super::commit::commit_elements).
 //!
@@ -115,14 +115,14 @@ struct State {
     // old dealer
     new_shares: Vec<vss::Share>,
     v_decommit: Vec<u8>,
-    eph_priv: aead::EphemeralSecret,
-    eph_pub: aead::EphemeralPublic,
-    new_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
+    eph_priv: [u8; 32],
+    eph_pub: [u8; 32],
+    new_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
     new_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     // new member
     group_pub_key: Option<RistrettoPoint>,
-    my_eph_priv: aead::EphemeralSecret,
-    my_eph_pub: aead::EphemeralPublic,
+    my_eph_priv: [u8; 32],
+    my_eph_pub: [u8; 32],
     my_session_nonce: [u8; SESSION_NONCE_LEN],
     r1: Option<Vec<Message>>,
     r3m1: Option<Vec<Message>>,
@@ -137,7 +137,7 @@ struct State {
     acks: Option<Vec<Message>>,
 }
 
-/// The ephemeral private keys open and seal the share envelopes; wiped with the session.
+/// The X25519 private keys open and seal the share envelopes; wiped with the session.
 impl Drop for State {
     fn drop(&mut self) {
         purecrypto::zeroize::Zeroize::zeroize(&mut self.eph_priv);
@@ -303,7 +303,7 @@ impl Shared {
         let mut st = self.state.lock();
         for (pid, msg) in others.iter().zip(msgs.iter()) {
             let r2: Round2Msg = decode(msg)?;
-            if aead::parse_public_key(&r2.eph_pub).is_err()
+            if r2.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES
                 || r2.session_nonce.len() != SESSION_NONCE_LEN
             {
                 return Err(Error::Validation(format!(
@@ -311,10 +311,7 @@ impl Shared {
                 )));
             }
             let key = strip(&pid.key).to_vec();
-            st.new_eph_pubs.insert(
-                key.clone(),
-                aead::parse_public_key(&r2.eph_pub).expect("validated eph pub"),
-            );
+            st.new_eph_pubs.insert(key.clone(), to_arr32(&r2.eph_pub));
             st.new_session_nonces
                 .insert(key, to_arr16(&r2.session_nonce));
         }
@@ -492,7 +489,7 @@ impl Shared {
                 st.r3m1.take().unwrap(),
                 st.r3m2.take().unwrap(),
                 st.group_pub_key.unwrap(),
-                purecrypto::zeroize::Zeroizing::new(st.my_eph_priv.clone()),
+                purecrypto::zeroize::Zeroizing::new(st.my_eph_priv),
                 st.my_eph_pub,
                 st.my_session_nonce,
             )
@@ -541,12 +538,12 @@ impl Shared {
             }
 
             // Decrypt and verify the sub-share.
-            if aead::parse_public_key(&r3a.eph_pub).is_err() {
+            if r3a.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES {
                 return self.deliver(Err(Error::Validation(format!(
                     "old party {pid} malformed eph pub"
                 ))));
             }
-            let sender_pub = aead::parse_public_key(&r3a.eph_pub).expect("validated eph pub");
+            let sender_pub = to_arr32(&r3a.eph_pub);
             let ad = reshare_round3_ad(&my_nonce, &sender_pub, &my_eph_pub);
             let share_bytes =
                 match aead::open_share(&my_eph_priv, &sender_pub, &ad, &r3a.ciphertext) {
@@ -844,6 +841,12 @@ fn decode_point(b: &[u8]) -> Option<RistrettoPoint> {
 fn strip(b: &[u8]) -> &[u8] {
     let start = b.iter().position(|&x| x != 0).unwrap_or(b.len());
     &b[start..]
+}
+
+fn to_arr32(b: &[u8]) -> [u8; 32] {
+    let mut a = [0u8; 32];
+    a.copy_from_slice(b);
+    a
 }
 
 fn to_arr16(b: &[u8]) -> [u8; SESSION_NONCE_LEN] {

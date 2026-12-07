@@ -11,8 +11,8 @@
 //! [`Key::subset_for_parties`].
 //!
 //! Rounds: (old) round1 broadcasts `EDDSAPub` + a VSS commitment; (new) round2
-//! acks with a fresh ephemeral (X25519 + X-Wing) key; (old) round3 unicasts each new party
-//! its share, sealed to that key with the hybrid X25519 + X-Wing (ML-KEM-768) envelope, and
+//! acks with a fresh ephemeral X25519 key; (old) round3 unicasts each new party
+//! its share, sealed to that key with the X25519/ChaCha20-Poly1305 envelope, and
 //! opens the VSS commitment; (new) round4 rebuilds the share/public key and acks
 //! with a digest of everything it accepted; old-only parties then retire their
 //! share.
@@ -47,7 +47,7 @@ use purecrypto::ec::edwards25519::hazmat::{EdwardsPoint, Scalar};
 use purecrypto::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
-// v2: round 2 carries the new party's ephemeral (X25519 + X-Wing) key, round-3 shares are
+// v2: round 2 carries the new party's ephemeral X25519 key, round-3 shares are
 // sealed, and the round-4 ACK carries a consistency digest. v1 peers fail on the
 // type string.
 const TYPE_R1: &str = "eddsa:reshare:v2:round1";
@@ -93,15 +93,15 @@ struct State {
     vc: Vec<u8>,
     vd: Vec<Vec<u8>>,
     new_shares: Vec<Scalar>, // aligned to new_parties
-    dealer_eph_priv: aead::EphemeralSecret,
-    dealer_eph_pub: aead::EphemeralPublic,
-    new_eph: Vec<Option<aead::EphemeralPublic>>, // new parties' ephemeral keys, aligned to new_parties
+    dealer_eph_priv: [u8; 32],
+    dealer_eph_pub: [u8; 32],
+    new_eph: Vec<Option<[u8; 32]>>, // new parties' ephemeral keys, aligned to new_parties
     #[cfg(test)]
     alt: Option<AltDeal>,
 
     // new side
-    my_eph_priv: aead::EphemeralSecret,
-    my_eph_pub: aead::EphemeralPublic,
+    my_eph_priv: [u8; 32],
+    my_eph_pub: [u8; 32],
 
     // collected (new side)
     r1msgs: Vec<R1Msg>,
@@ -129,7 +129,7 @@ struct AltDeal {
     share: Scalar,
 }
 
-/// The ephemeral private keys open and seal the share envelopes; wiped with the
+/// The X25519 private keys open and seal the share envelopes; wiped with the
 /// session.
 impl Drop for State {
     fn drop(&mut self) {
@@ -201,13 +201,13 @@ impl ResharingParty {
             vc: Vec::new(),
             vd: Vec::new(),
             new_shares: Vec::new(),
-            dealer_eph_priv: aead::EphemeralSecret::default(),
-            dealer_eph_pub: aead::EphemeralPublic::default(),
+            dealer_eph_priv: [0u8; 32],
+            dealer_eph_pub: [0u8; 32],
             new_eph: vec![None; n_new],
             #[cfg(test)]
             alt: None,
-            my_eph_priv: aead::EphemeralSecret::default(),
-            my_eph_pub: aead::EphemeralPublic::default(),
+            my_eph_priv: [0u8; 32],
+            my_eph_pub: [0u8; 32],
             r1msgs: Vec::new(),
             r1_from: Vec::new(),
             r3m1: Vec::new(),
@@ -376,7 +376,7 @@ impl Shared {
         let new_ids = self.params.new_parties();
         for (pj, m) in from.iter().zip(msgs) {
             let r2: R2Msg = decode(m)?;
-            let eph = aead::parse_public_key(&r2.eph_pub.0).map_err(|_| {
+            let eph: [u8; 32] = r2.eph_pub.0.as_slice().try_into().map_err(|_| {
                 Error::Validation("resharing: malformed ephemeral key from new party".into())
             })?;
             let j = new_position(new_ids, pj).ok_or_else(|| {
@@ -429,7 +429,7 @@ impl Shared {
             let st = self.state.lock();
             (
                 st.new_shares.clone(),
-                Zeroizing::new(st.dealer_eph_priv.clone()),
+                Zeroizing::new(st.dealer_eph_priv),
                 st.dealer_eph_pub,
                 st.new_eph.clone(),
             )
@@ -631,7 +631,7 @@ impl Shared {
         };
         let (my_eph_priv, my_eph_pub) = {
             let st = self.state.lock();
-            (Zeroizing::new(st.my_eph_priv.clone()), st.my_eph_pub)
+            (Zeroizing::new(st.my_eph_priv), st.my_eph_pub)
         };
 
         let mut new_xi = Scalar::ZERO;
@@ -664,7 +664,7 @@ impl Shared {
                 Some(v) => v,
                 None => return self.fail("resharing: VSS commitments off curve"),
             };
-            let sender_pub = match aead::parse_public_key(&r3m1_msg.eph_pub.0) {
+            let sender_pub: [u8; 32] = match r3m1_msg.eph_pub.0.as_slice().try_into() {
                 Ok(a) => a,
                 Err(_) => return self.fail("resharing: malformed ephemeral key from old party"),
             };
@@ -861,21 +861,15 @@ fn new_position(new_ids: &[PartyId], p: &PartyId) -> Option<usize> {
 }
 
 /// Associated data for a sealed round-3 share: both parties' keys and both
-/// ephemeral (X25519 + X-Wing) keys.
+/// ephemeral X25519 keys.
 fn reshare_round3_ad(
     sender: &PartyId,
     recipient: &PartyId,
-    sender_eph: &[u8],
-    recipient_eph: &[u8],
+    sender_eph: &[u8; 32],
+    recipient_eph: &[u8; 32],
 ) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(
-        AD_PREFIX.len()
-            + 16
-            + sender.key.len()
-            + recipient.key.len()
-            + sender_eph.len()
-            + recipient_eph.len(),
-    );
+    let mut ad =
+        Vec::with_capacity(AD_PREFIX.len() + 16 + sender.key.len() + recipient.key.len() + 64);
     ad.extend_from_slice(AD_PREFIX);
     for k in [&sender.key, &recipient.key] {
         ad.extend_from_slice(&(k.len() as u64).to_be_bytes());
@@ -955,14 +949,14 @@ struct R1Msg {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct R2Msg {
-    /// The new party's ephemeral (X25519 + X-Wing) public key.
+    /// The new party's ephemeral X25519 public key.
     #[serde(rename = "eph_pub")]
     eph_pub: B64Bytes,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct R3Msg1 {
-    /// The old dealer's ephemeral (X25519 + X-Wing) public key.
+    /// The old dealer's ephemeral X25519 public key.
     #[serde(rename = "eph_pub")]
     eph_pub: B64Bytes,
     /// The share, sealed with `share_aead::seal_share`.

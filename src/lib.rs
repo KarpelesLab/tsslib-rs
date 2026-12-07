@@ -90,6 +90,8 @@ extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+#[cfg(feature = "hybrid-envelope")]
+pub mod hybrid_envelope;
 mod prelude;
 pub mod rng;
 #[cfg(any(
@@ -112,15 +114,6 @@ mod sync;
 pub mod tss;
 mod vecmap;
 pub mod wire;
-#[cfg(any(
-    feature = "frosttss",
-    feature = "frostristretto255tss",
-    feature = "frostsecp256k1tss",
-    feature = "frosted448tss",
-    feature = "mldsatss",
-    feature = "eddsatss"
-))]
-mod xwing;
 
 /// Shared FROST core (RFC 9591), used by the Ed25519 and ristretto255 variants.
 #[cfg(any(feature = "frosttss", feature = "frostristretto255tss"))]

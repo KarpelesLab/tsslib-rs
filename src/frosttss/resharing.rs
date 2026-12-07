@@ -6,9 +6,9 @@
 //! the polynomial; the new committee verifies, sums the received sub-shares into
 //! a fresh share, and reconstructs the same public key.
 //!
-//! The round-3 sub-shares travel sealed under the hybrid X25519 + X-Wing (ML-KEM-768)
+//! The round-3 sub-shares travel sealed under the X25519+HKDF+ChaCha20-Poly1305
 //! envelope ([`crate::share_aead`]): each new member publishes a fresh
-//! ephemeral (X25519 + X-Wing) key and nonce in its round-2 ACK, and each old dealer seals
+//! ephemeral X25519 key and nonce in its round-2 ACK, and each old dealer seals
 //! every sub-share to that key with its own per-run ephemeral key.
 //!
 //! Every message is point-to-point, so nothing stops an old dealer from showing
@@ -72,7 +72,7 @@ struct Round1Msg {
     v_commitment: Vec<u8>,
 }
 
-/// Round-2 ACK from a new member: its ephemeral (X25519 + X-Wing) key and nonce, so the
+/// Round-2 ACK from a new member: its ephemeral X25519 key and nonce, so the
 /// old dealers can seal its sub-shares.
 #[derive(Serialize, Deserialize)]
 struct Round2Msg {
@@ -82,7 +82,7 @@ struct Round2Msg {
     session_nonce: Vec<u8>,
 }
 
-/// Round-3 sub-share message: the dealer's ephemeral (X25519 + X-Wing) key and the
+/// Round-3 sub-share message: the dealer's ephemeral X25519 key and the
 /// sub-share (32-byte little-endian scalar) sealed to the recipient.
 #[derive(Serialize, Deserialize)]
 struct Round3Msg1 {
@@ -128,14 +128,14 @@ struct State {
     // old side
     new_shares: Vec<vss::Share>,
     v_d: Vec<Vec<u8>>,
-    eph_priv: aead::EphemeralSecret,
-    eph_pub: aead::EphemeralPublic,
-    new_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
+    eph_priv: [u8; 32],
+    eph_pub: [u8; 32],
+    new_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
     new_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     // new side
     group_pub_key: Option<EdwardsPoint>,
-    my_eph_priv: aead::EphemeralSecret,
-    my_eph_pub: aead::EphemeralPublic,
+    my_eph_priv: [u8; 32],
+    my_eph_pub: [u8; 32],
     my_session_nonce: [u8; SESSION_NONCE_LEN],
     r1: Option<Vec<Message>>,
     r3m1: Option<Vec<Message>>,
@@ -150,7 +150,7 @@ struct State {
     peer_digests: Option<Vec<(PartyId, [u8; 32])>>,
 }
 
-/// The ephemeral private keys seal and open the share envelopes; wiped with the session.
+/// The X25519 private keys seal and open the share envelopes; wiped with the session.
 impl Drop for State {
     fn drop(&mut self) {
         purecrypto::zeroize::Zeroize::zeroize(&mut self.eph_priv);
@@ -337,7 +337,7 @@ impl Shared {
         let mut st = self.state.lock();
         for (pid, msg) in others.iter().zip(msgs.iter()) {
             let r2: Round2Msg = decode(msg)?;
-            if aead::parse_public_key(&r2.eph_pub).is_err()
+            if r2.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES
                 || r2.session_nonce.len() != SESSION_NONCE_LEN
             {
                 return Err(Error::Validation(format!(
@@ -345,10 +345,7 @@ impl Shared {
                 )));
             }
             let key = strip(&pid.key).to_vec();
-            st.new_eph_pubs.insert(
-                key.clone(),
-                aead::parse_public_key(&r2.eph_pub).expect("validated eph pub"),
-            );
+            st.new_eph_pubs.insert(key.clone(), to_arr32(&r2.eph_pub));
             st.new_session_nonces
                 .insert(key, to_arr16(&r2.session_nonce));
         }
@@ -478,7 +475,7 @@ impl Shared {
             (st.v_d.clone(), st.eph_pub)
         };
         for (n, pj) in self.params.new_parties().iter().enumerate() {
-            // Seal under the lock so neither the sub-share nor the ephemeral
+            // Seal under the lock so neither the sub-share nor the X25519
             // private key is copied out of the session state.
             let sealed = {
                 let st = self.state.lock();
@@ -605,12 +602,12 @@ impl Shared {
             }
 
             // Open the sealed sub-share (a 32-byte little-endian scalar).
-            if aead::parse_public_key(&r3a.eph_pub).is_err() {
+            if r3a.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES {
                 return self.deliver(Err(Error::Validation(format!(
                     "old party {pid} malformed eph pub"
                 ))));
             }
-            let sender_pub = aead::parse_public_key(&r3a.eph_pub).expect("validated eph pub");
+            let sender_pub = to_arr32(&r3a.eph_pub);
             let ad = reshare_round3_ad(&my_nonce, &sender_pub, &my_eph_pub);
             let opened = {
                 let st = self.state.lock();
@@ -916,6 +913,12 @@ fn strip(b: &[u8]) -> &[u8] {
     &b[start..]
 }
 
+fn to_arr32(b: &[u8]) -> [u8; 32] {
+    let mut a = [0u8; 32];
+    a.copy_from_slice(b);
+    a
+}
+
 fn to_arr16(b: &[u8]) -> [u8; SESSION_NONCE_LEN] {
     let mut a = [0u8; SESSION_NONCE_LEN];
     a.copy_from_slice(b);
@@ -1040,7 +1043,7 @@ mod tests {
         for (j, pj) in new_ids.iter().enumerate() {
             let ack = &acks[j];
             let ad = reshare_round3_ad(&ack.session_nonce, &eph_pub, &ack.eph_pub);
-            let recipient_pub = aead::parse_public_key(&ack.eph_pub).expect("validated eph pub");
+            let recipient_pub = to_arr32(&ack.eph_pub);
             let (share, v_d) = &per_party[j];
             let ciphertext = aead::seal_share(
                 &mut rng,

@@ -14,15 +14,15 @@
 //! and no single party knows every mask's secret (the all-honest-parties mask is
 //! dealt by an honest party), so the trusted-dealer assumption is removed.
 //!
-//! Rounds: (1) broadcast a `rho` contribution and a fresh ephemeral (X25519 + X-Wing)
+//! Rounds: (1) broadcast a `rho` contribution and a fresh ephemeral X25519
 //! public key → joint `rho = H(all)`; (2a) deal owned masks and broadcast only
 //! a hash commitment to the `t_M` payload; (2b) once every commitment is in,
 //! reveal it (broadcast `t_M`+share commit, unicast shares); (3) verify each
 //! held mask against its commitment/bound, assemble this party's [`Key44`],
 //! and confirm every party derived the same public key.
 //!
-//! The unicast shares are secret, so each is sealed (hybrid X25519 + X-Wing,
-//! HKDF-SHA256, ChaCha20-Poly1305; post-quantum confidential) to the recipient's round-1 ephemeral key, with the
+//! The unicast shares are secret, so each is sealed (X25519 + HKDF-SHA256 +
+//! ChaCha20-Poly1305) to the recipient's round-1 ephemeral key, with the
 //! associated data binding `rho`, dealer, recipient, mask and both ephemeral
 //! keys; a transport observer learns nothing about `(s1_M, s2_M)`. The
 //! ephemeral keys are per-run and wiped once the shares are opened.
@@ -65,7 +65,7 @@ use serde::{Deserialize, Serialize};
 const L: usize = 4;
 const K: usize = 4;
 
-// v2 (`dkg2`): round 1 carries an ephemeral (X25519 + X-Wing) key and round-2 shares are
+// v2 (`dkg2`): round 1 carries an ephemeral X25519 key and round-2 shares are
 // sealed; the bumped types make old and new peers fail cleanly.
 const TYPE_R1: &str = "mldsa44:dkg2:round1";
 const TYPE_R2C: &str = "mldsa44:dkg2:r2commit";
@@ -118,10 +118,10 @@ impl Drop for SecretShare {
 struct State {
     own_contrib: [u8; 32],
     contribs: Vec<Option<[u8; 32]>>, // by committee slot (= id)
-    /// This run's ephemeral private key (opens the shares sent to us).
-    eph_priv: aead::EphemeralSecret,
-    /// Every party's round-1 ephemeral (X25519 + X-Wing) public key, by committee slot.
-    eph_pubs: Vec<Option<aead::EphemeralPublic>>,
+    /// This run's ephemeral X25519 private key (opens the shares sent to us).
+    eph_priv: Zeroizing<[u8; 32]>,
+    /// Every party's round-1 ephemeral X25519 public key, by committee slot.
+    eph_pubs: Vec<Option<[u8; 32]>>,
     dealt: VecMap<u8, SecretShare>,
     received: VecMap<u8, SecretShare>,
     t_by_mask: VecMap<u8, PolyVec<K>>,
@@ -163,7 +163,9 @@ impl DkgParty44 {
 
         let mut own_contrib = [0u8; 32];
         SystemRng.fill_bytes(&mut own_contrib);
-        let (eph_priv, eph_pub) = aead::new_ephemeral_key(&mut SystemRng);
+        let (mut priv_raw, eph_pub) = aead::new_ephemeral_key(&mut SystemRng);
+        let eph_priv = Zeroizing::new(priv_raw);
+        priv_raw.zeroize();
         let mut eph_pubs = vec![None; n];
         eph_pubs[id as usize] = Some(eph_pub);
 
@@ -267,7 +269,7 @@ impl Shared {
                 if r1.contrib.0.len() != 32 {
                     return self.deliver(Err(Error::Validation("bad rho contribution".into())));
                 }
-                let Ok(eph) = aead::parse_public_key(&r1.eph.0) else {
+                let Ok(eph) = <[u8; 32]>::try_from(r1.eph.0.as_slice()) else {
                     return self.deliver(Err(Error::Validation("bad ephemeral key".into())));
                 };
                 let mut c = [0u8; 32];
@@ -780,7 +782,7 @@ impl Shared {
 struct Dkg1 {
     #[serde(rename = "contrib")]
     contrib: B64Bytes,
-    /// This run's ephemeral public key (X25519 + X-Wing, `aead::EPHEMERAL_KEY_BYTES` bytes).
+    /// This run's ephemeral X25519 public key (32 bytes).
     #[serde(rename = "eph")]
     eph: B64Bytes,
 }
@@ -941,11 +943,10 @@ fn share_ad(
     dealer: u8,
     recipient: u8,
     mask: u8,
-    dealer_eph: &[u8],
-    recipient_eph: &[u8],
+    dealer_eph: &[u8; 32],
+    recipient_eph: &[u8; 32],
 ) -> Vec<u8> {
-    let mut ad =
-        Vec::with_capacity(SHARE_AD_DOMAIN.len() + 32 + 3 + dealer_eph.len() + recipient_eph.len());
+    let mut ad = Vec::with_capacity(SHARE_AD_DOMAIN.len() + 32 + 3 + 64);
     ad.extend_from_slice(SHARE_AD_DOMAIN);
     ad.extend_from_slice(rho);
     ad.push(dealer);
@@ -1241,10 +1242,7 @@ mod tests {
         for m in msgs.iter() {
             let to = m.to.as_ref().unwrap().index as usize;
             for e in decode::<Dkg2Share>(m).unwrap().entries {
-                assert_eq!(
-                    e.ct.0.len(),
-                    aead::SEAL_OVERHEAD_BYTES + SHARE_PLAINTEXT_LEN
-                );
+                assert_eq!(e.ct.0.len(), 12 + SHARE_PLAINTEXT_LEN + 16);
                 let share = &keys[to].shares[&e.mask];
                 let plain = pack_share(&SecretShare {
                     s1: share.s1.clone(),

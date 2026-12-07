@@ -1,9 +1,9 @@
 //! FROST Pedersen DKG (Komlo–Goldberg, eprint 2020/852), broker-driven.
 //!
 //! Round 1 broadcasts Feldman commitments, a fresh session nonce, an ephemeral
-//! (X25519 + X-Wing) public key, and a Schnorr PoK of the constant coefficient.
-//! Round 2 sends each peer their secret share, sealed under the hybrid
-//! X25519 + X-Wing (ML-KEM-768) envelope. Finalize verifies each share against its dealer's commitments and
+//! X25519 public key, and a Schnorr PoK of the constant coefficient. Round 2
+//! sends each peer their secret share, sealed under the X25519+ChaCha20-Poly1305
+//! envelope. Finalize verifies each share against its dealer's commitments and
 //! aggregates into this party's [`Key`].
 //!
 //! # Broadcast consistency
@@ -94,20 +94,20 @@ struct Shared {
 struct State {
     vs: Vec<EdwardsPoint>,
     shares: Vec<vss::Share>,
-    eph_priv: aead::EphemeralSecret,
-    eph_pub: aead::EphemeralPublic,
+    eph_priv: [u8; 32],
+    eph_pub: [u8; 32],
     my_session_nonce: [u8; SESSION_NONCE_LEN],
     /// Our own round-1 payload, hashed into the round-1 transcript.
     my_r1: Option<KeygenRound1Msg>,
     /// Digest of every party's round-1 payload, bound into the round-2 AD.
     transcript: [u8; 32],
     ks: Vec<Vec<u8>>,
-    peer_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
+    peer_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
     peer_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     peer_vs: VecMap<Vec<u8>, Vec<EdwardsPoint>>,
 }
 
-/// The ephemeral private key opens the share envelopes; wiped with the session.
+/// The X25519 private key opens the share envelopes; wiped with the session.
 impl Drop for State {
     fn drop(&mut self) {
         purecrypto::zeroize::Zeroize::zeroize(&mut self.eph_priv);
@@ -151,8 +151,8 @@ impl Keygen {
             state: Mutex::new(State {
                 vs: Vec::new(),
                 shares: Vec::new(),
-                eph_priv: aead::EphemeralSecret::default(),
-                eph_pub: aead::EphemeralPublic::default(),
+                eph_priv: [0u8; 32],
+                eph_pub: [0u8; 32],
                 my_session_nonce: [0u8; SESSION_NONCE_LEN],
                 my_r1: None,
                 transcript: [0u8; 32],
@@ -198,7 +198,7 @@ impl Shared {
     }
 
     /// Round 1: sample the polynomial, broadcast commitments + session nonce +
-    /// ephemeral (X25519 + X-Wing) pub + a Schnorr PoK of the constant coefficient.
+    /// ephemeral X25519 pub + a Schnorr PoK of the constant coefficient.
     fn round1(self: &Arc<Self>) {
         let mut rng = SystemRng;
         let threshold = self.params.threshold();
@@ -291,10 +291,7 @@ impl Shared {
             };
             let key = strip(&pid.key).to_vec();
             let mut st = self.state.lock();
-            st.peer_eph_pubs.insert(
-                key.clone(),
-                aead::parse_public_key(&r1.eph_pub).expect("validated in verify_peer_round1"),
-            );
+            st.peer_eph_pubs.insert(key.clone(), to_arr32(&r1.eph_pub));
             st.peer_session_nonces
                 .insert(key.clone(), to_arr16(&r1.session_nonce));
             st.peer_vs.insert(key, vsj);
@@ -321,7 +318,7 @@ impl Shared {
             t
         };
 
-        // Seal and send each peer their P2P share. The ephemeral private key is
+        // Seal and send each peer their P2P share. The X25519 private key is
         // used in place under the lock, so no unwiped copy of it is made.
         let (eph_pub, my_nonce) = {
             let st = self.state.lock();
@@ -385,7 +382,7 @@ impl Shared {
                 "party {pid} sent malformed session nonce"
             )));
         }
-        if aead::parse_public_key(&r1.eph_pub).is_err() {
+        if r1.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES {
             return Err(Error::Validation(format!(
                 "party {pid} sent malformed eph pub"
             )));
@@ -627,6 +624,12 @@ fn cmp_eq(a: &[u8], b: &[u8]) -> bool {
     strip(a) == strip(b)
 }
 
+fn to_arr32(b: &[u8]) -> [u8; 32] {
+    let mut a = [0u8; 32];
+    a.copy_from_slice(b);
+    a
+}
+
 fn to_arr16(b: &[u8]) -> [u8; SESSION_NONCE_LEN] {
     let mut a = [0u8; SESSION_NONCE_LEN];
     a.copy_from_slice(b);
@@ -741,7 +744,7 @@ mod tests {
                 (ids[2].key.as_slice(), &honest_r1[1]),
             ];
             let transcript = keygen_transcript(t, &entries);
-            let recipient_pub = aead::parse_public_key(&honest_r1[j - 1].eph_pub).unwrap();
+            let recipient_pub = to_arr32(&honest_r1[j - 1].eph_pub);
             let ad = keygen_round2_ad(&nonce, &eph_pub, &recipient_pub, &transcript);
             let ct = aead::seal_share(
                 &mut rng,
