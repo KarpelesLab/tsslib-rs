@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.19](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.18...v0.2.19) - 2026-12-07
+
+### Added
+
+- *(frost)* seed-based share recovery (seeded keygen, descriptors)
+- *(frosted448tss)* FROST(Ed448, SHAKE256) threshold signatures
+
+### Fixed
+
+- *(tss)* build with serde_json 1.0.157
+
 ## [0.2.18](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.17...v0.2.18) - 2026-12-04
 
 ### Fixed
