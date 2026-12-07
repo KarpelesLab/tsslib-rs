@@ -22,9 +22,10 @@
 //! authentication is out of scope here), and reliable ordered delivery within
 //! a single protocol instance. Secret shares — round-2 DKG (keygen) shares and
 //! round-3 [`Resharing`] sub-shares — are additionally encrypted at the
-//! application layer (X25519 + HKDF-SHA256 + ChaCha20-Poly1305, under fresh
-//! per-run ephemeral keys), so a passive observer of the transport learns
-//! nothing about them; against an active attacker the broker's authenticity
+//! application layer (hybrid X25519 + X-Wing/ML-KEM-768, HKDF-SHA256,
+//! ChaCha20-Poly1305, under fresh per-run ephemeral keys), so a passive
+//! observer of the transport learns nothing about them, even one who records
+//! the traffic and later gains a quantum computer; against an active attacker the broker's authenticity
 //! guarantee is still required.
 //!
 //! The broker is not trusted to make broadcasts consistent: keygen binds a

@@ -76,11 +76,11 @@ struct Shared {
 struct State {
     vs: Vec<EdwardsPoint>,
     shares: Vec<vss::Share>,
-    eph_priv: [u8; 32],
-    eph_pub: [u8; 32],
+    eph_priv: aead::EphemeralSecret,
+    eph_pub: aead::EphemeralPublic,
     my_session_nonce: [u8; SESSION_NONCE_LEN],
     ks: Vec<Vec<u8>>,
-    peer_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
+    peer_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
     peer_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     peer_vs: VecMap<Vec<u8>, Vec<EdwardsPoint>>,
     /// This party's round-1 payload, as hashed into the transcript.
@@ -89,7 +89,7 @@ struct State {
     transcript: [u8; 32],
 }
 
-/// The X25519 private key opens the share envelopes; wiped with the session.
+/// The ephemeral private key opens the share envelopes; wiped with the session.
 impl Drop for State {
     fn drop(&mut self) {
         purecrypto::zeroize::Zeroize::zeroize(&mut self.eph_priv);
@@ -132,8 +132,8 @@ impl Keygen {
             state: Mutex::new(State {
                 vs: Vec::new(),
                 shares: Vec::new(),
-                eph_priv: [0u8; 32],
-                eph_pub: [0u8; 32],
+                eph_priv: aead::EphemeralSecret::default(),
+                eph_pub: aead::EphemeralPublic::default(),
                 my_session_nonce: [0u8; SESSION_NONCE_LEN],
                 ks: Vec::new(),
                 peer_eph_pubs: VecMap::new(),
@@ -257,7 +257,10 @@ impl Shared {
             let key = strip(&pid.key).to_vec();
             parts.insert(key.clone(), round1_part(&r1));
             let mut st = self.state.lock();
-            st.peer_eph_pubs.insert(key.clone(), to_arr(&r1.eph_pub));
+            st.peer_eph_pubs.insert(
+                key.clone(),
+                aead::parse_public_key(&r1.eph_pub).expect("validated eph pub"),
+            );
             st.peer_session_nonces
                 .insert(key.clone(), to_arr(&r1.session_nonce));
             st.peer_vs.insert(key, vsj);
@@ -444,7 +447,7 @@ fn verify_peer_round1(
             "party {pid} malformed session nonce"
         )));
     }
-    if r1.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES {
+    if aead::parse_public_key(&r1.eph_pub).is_err() {
         return Err(Error::Validation(format!("party {pid} malformed eph pub")));
     }
     let mut vsj = Vec::with_capacity(r1.poly_commitments.len());

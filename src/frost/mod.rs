@@ -8,7 +8,7 @@
 //!
 //! Scalar arithmetic is implicitly reduced mod the group order `L`.
 
-/// X25519 + HKDF-SHA256 + ChaCha20-Poly1305 envelope for DKG/resharing
+/// Hybrid X25519 + X-Wing (ML-KEM-768) envelope for DKG/resharing
 /// P2P shares (shared with [`crate::frostsecp256k1tss`]).
 pub mod aead {
     pub use crate::share_aead::*;

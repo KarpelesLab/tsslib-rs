@@ -157,8 +157,11 @@ keygen/refresh/reshare run an echo-broadcast phase; the FROST and `eddsatss`
 keygens bind a hash of the whole round-1 transcript into round 2, their
 reshares confirm a digest of every dealer's commitments before old shares are
 retired, and the `mldsatss` DKG confirms a digest of its full transcript.
-Secret shares are sealed end to end (X25519 + ChaCha20-Poly1305) in the FROST,
-`eddsatss` and `mldsatss` keygens and reshares. **`dklstss` and `ecdsatss` send
+Secret shares are sealed end to end in the FROST, `eddsatss` and `mldsatss`
+keygens and reshares, with a hybrid post-quantum envelope (X25519 static-ephemeral
+DH combined with X-Wing, i.e. X25519 + ML-KEM-768, then HKDF-SHA256 and
+ChaCha20-Poly1305): a transcript recorded today stays confidential even
+against an attacker who later gains a quantum computer. **`dklstss` and `ecdsatss` send
 VSS shares in the clear**: their point-to-point messages must travel over a
 confidential channel (e.g. TLS or Noise between parties), or anyone reading
 the transport can rebuild the key. The `mldsatss`

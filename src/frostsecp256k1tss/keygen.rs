@@ -2,8 +2,8 @@
 //!
 //! Round 1 broadcasts each dealer's Feldman commitments, a Schnorr proof of
 //! knowledge of its constant term (stopping rogue-key contributions), a
-//! session nonce and an ephemeral X25519 key. Round 2 sends each peer its
-//! share sealed under the pairwise X25519 key. Finalization verifies every
+//! session nonce and an ephemeral (X25519 + X-Wing) key. Round 2 sends each peer its
+//! share sealed under the pairwise hybrid X25519 + X-Wing envelope. Finalization verifies every
 //! share against its dealer's commitments and sums them.
 //!
 //! Round-1 broadcasts are not echoed in an extra round. Instead every party
@@ -81,10 +81,10 @@ struct Shared {
 struct State {
     vs: Vec<Point>,
     shares: Vec<Scalar>,
-    eph_priv: [u8; 32],
-    eph_pub: [u8; 32],
+    eph_priv: aead::EphemeralSecret,
+    eph_pub: aead::EphemeralPublic,
     my_session_nonce: [u8; SESSION_NONCE_LEN],
-    peer_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
+    peer_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
     peer_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     peer_vs: VecMap<Vec<u8>, Vec<Point>>,
     /// This party's round-1 payload, as hashed into the transcript.
@@ -93,7 +93,7 @@ struct State {
     transcript: [u8; 32],
 }
 
-/// The X25519 private key opens the share envelopes; wiped with the session.
+/// The ephemeral private key opens the share envelopes; wiped with the session.
 impl Drop for State {
     fn drop(&mut self) {
         purecrypto::zeroize::Zeroize::zeroize(&mut self.eph_priv);
@@ -237,8 +237,10 @@ impl Shared {
             let key = strip(&pid.key).to_vec();
             parts.insert(key.clone(), round1_part(&r1));
             let mut st = self.state.lock();
-            st.peer_eph_pubs
-                .insert(key.clone(), r1.eph_pub.try_into().unwrap());
+            st.peer_eph_pubs.insert(
+                key.clone(),
+                aead::parse_public_key(&r1.eph_pub).expect("validated eph pub"),
+            );
             st.peer_session_nonces
                 .insert(key.clone(), r1.session_nonce.try_into().unwrap());
             st.peer_vs.insert(key, vsj);
@@ -304,7 +306,7 @@ impl Shared {
             )));
         }
         if r1.session_nonce.len() != SESSION_NONCE_LEN
-            || r1.eph_pub.len() != aead::EPHEMERAL_KEY_BYTES
+            || aead::parse_public_key(&r1.eph_pub).is_err()
         {
             return Err(Error::Validation(format!(
                 "party {pid} sent a malformed session nonce or ephemeral key"

@@ -8,7 +8,7 @@
 //!    key, chain code, `w_i·G` with a proof of knowledge, and a hash
 //!    commitment to its Feldman commitments.
 //! 2. New members check the old members agree, then publish an ephemeral
-//!    X25519 key so the old members can seal their shares.
+//!    (X25519 + X-Wing) key so the old members can seal their shares.
 //! 3. Old members send each new member its sealed share and open the
 //!    commitment.
 //! 4. New members verify every share, sum them, check the result still
@@ -128,15 +128,15 @@ struct State {
     new_shares: Vec<Scalar>,
     v_elements: Vec<Point>,
     v_randomness: [u8; 32],
-    eph_priv: [u8; 32],
-    eph_pub: [u8; 32],
-    new_eph_pubs: VecMap<Vec<u8>, [u8; 32]>,
+    eph_priv: aead::EphemeralSecret,
+    eph_pub: aead::EphemeralPublic,
+    new_eph_pubs: VecMap<Vec<u8>, aead::EphemeralPublic>,
     new_session_nonces: VecMap<Vec<u8>, [u8; SESSION_NONCE_LEN]>,
     // new member
     group_pub_key: Option<Point>,
     chain_code: [u8; 32],
-    my_eph_priv: [u8; 32],
-    my_eph_pub: [u8; 32],
+    my_eph_priv: aead::EphemeralSecret,
+    my_eph_pub: aead::EphemeralPublic,
     my_session_nonce: [u8; SESSION_NONCE_LEN],
     r1: Option<Vec<Message>>,
     r3m1: Option<Vec<Message>>,
@@ -151,7 +151,7 @@ struct State {
     acks: Option<Vec<Message>>,
 }
 
-/// The X25519 private keys seal and open the share envelopes; wiped with the
+/// The ephemeral private keys seal and open the share envelopes; wiped with the
 /// session.
 impl Drop for State {
     fn drop(&mut self) {
@@ -316,7 +316,7 @@ impl Shared {
         for (pid, msg) in others.iter().zip(msgs) {
             let r2: Round2Msg = decode(msg)?;
             let (Ok(eph_pub), Ok(nonce)) = (
-                <[u8; 32]>::try_from(r2.eph_pub.as_slice()),
+                aead::parse_public_key(&r2.eph_pub),
                 <[u8; SESSION_NONCE_LEN]>::try_from(r2.session_nonce.as_slice()),
             ) else {
                 return Err(Error::Validation(format!(
@@ -485,7 +485,7 @@ impl Shared {
                 st.r3m2.take().unwrap(),
                 st.group_pub_key.unwrap(),
                 st.chain_code,
-                Zeroizing::new(st.my_eph_priv),
+                Zeroizing::new(st.my_eph_priv.clone()),
                 st.my_eph_pub,
                 st.my_session_nonce,
             )
@@ -518,7 +518,7 @@ impl Shared {
                     "old party {pid} round-1 Vi0 disagrees with its round-3 commitments"
                 ));
             }
-            let Ok(sender_pub) = <[u8; 32]>::try_from(r3a.eph_pub.as_slice()) else {
+            let Ok(sender_pub) = aead::parse_public_key(&r3a.eph_pub) else {
                 return self.fail(format!("old party {pid} sent a malformed ephemeral key"));
             };
             let ad = round3_ad(&my_nonce, &sender_pub, &my_eph_pub);

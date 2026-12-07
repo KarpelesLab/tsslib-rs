@@ -37,20 +37,20 @@ error-messages = []
 
 # FROST(Ed25519, SHA-512) — RFC 9591. Ed25519-compatible output.
 # cipher/kdf back the X25519+HKDF+ChaCha20-Poly1305 encrypted-share envelope.
-frosttss = ["purecrypto/hazmat-edwards25519", "purecrypto/cipher", "purecrypto/kdf"]
+frosttss = ["purecrypto/hazmat-edwards25519", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 # FROST(ristretto255, SHA-512) — RFC 9591 §6.2.
-frostristretto255tss = ["purecrypto/ristretto255", "purecrypto/cipher", "purecrypto/kdf"]
+frostristretto255tss = ["purecrypto/ristretto255", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 # FROST(secp256k1, SHA-256) producing BIP340 Schnorr signatures, with the
 # BIP341 Taproot tweak and BIP32 non-hardened derivation. bip340 backs the
 # tagged hashes and the final self-check.
-frostsecp256k1tss = ["purecrypto/hazmat-secp256k1", "purecrypto/bip340", "purecrypto/cipher", "purecrypto/kdf"]
+frostsecp256k1tss = ["purecrypto/hazmat-secp256k1", "purecrypto/bip340", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 # FROST(Ed448, SHAKE256) — RFC 9591 §6.3. Ed448-compatible output.
-frosted448tss = ["purecrypto/hazmat-edwards448", "purecrypto/cipher", "purecrypto/kdf"]
+frosted448tss = ["purecrypto/hazmat-edwards448", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 # Threshold ML-DSA-44 (FIPS 204) — "Threshold Signatures Reloaded".
 # hazmat-mldsa exposes the low-level Poly/NTT/sampler/packing API.
 # ec/cipher/kdf back the X25519+HKDF+ChaCha20-Poly1305 envelope sealing the
 # DKG's point-to-point secret shares.
-mldsatss = ["purecrypto/mldsa", "purecrypto/hazmat-mldsa", "purecrypto/ec", "purecrypto/cipher", "purecrypto/kdf"]
+mldsatss = ["purecrypto/mldsa", "purecrypto/hazmat-mldsa", "purecrypto/ec", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 # Threshold ECDSA on secp256k1 — DKLs23 (ePrint 2023/765).
 # cipher backs the AES-CTR PRG in the OT-extension layer.
 dklstss = ["purecrypto/hazmat-secp256k1", "purecrypto/cipher"]
@@ -60,7 +60,7 @@ dklstss = ["purecrypto/hazmat-secp256k1", "purecrypto/cipher"]
 ecdsatss = ["purecrypto/hazmat-secp256k1", "purecrypto/bignum", "purecrypto/hash"]
 # Legacy threshold EdDSA on Ed25519 — GG18-style (Feldman VSS + threshold
 # Schnorr, no Paillier), for migrating keys saved in the legacy GG18 format.
-eddsatss = ["purecrypto/hazmat-edwards25519", "purecrypto/hash", "purecrypto/cipher", "purecrypto/kdf"]
+eddsatss = ["purecrypto/hazmat-edwards25519", "purecrypto/hash", "purecrypto/cipher", "purecrypto/kdf", "purecrypto/mlkem"]
 
 [dependencies]
 # purecrypto provides all low-level crypto (curve groups + ML-DSA lattice
