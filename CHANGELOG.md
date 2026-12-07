@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.19...v0.2.20) - 2026-12-07
+
+### Added
+
+- *(hybrid_envelope)* experimental post-quantum hybrid share envelope (X25519 + X-Wing/ML-KEM-768) behind the new opt-in `hybrid-envelope` feature; a separate system not used by any protocol, existing envelopes and wire formats are unchanged
+
 ## [0.2.19](https://github.com/KarpelesLab/tsslib-rs/compare/v0.2.18...v0.2.19) - 2026-12-07
 
 ### Added
